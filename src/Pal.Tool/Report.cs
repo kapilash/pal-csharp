@@ -21,6 +21,8 @@ namespace Pal.Tool;
 /// own, and attributing them to the statement that caused them is what a reader wants. A
 /// line before any construct at all — a preamble, an <c>open</c> — falls back to the
 /// declaration the module was generated from, which is still a true answer.
+/// A range starting in trailing whitespace is first advanced to its first non-whitespace
+/// character, so a start just after a semicolon does not blame the preceding statement.
 /// </para>
 /// <para>
 /// Nothing here interprets what F* said. The message is passed through verbatim, including
@@ -32,7 +34,8 @@ public static class Report
 {
     private sealed record Origin(int Line, string File, int StartLine, int StartCol, int EndLine, int EndCol);
 
-    private sealed record Module(string File, ImmutableArray<Origin> Lines, Origin? Fallback);
+    private sealed record Module(
+        string File, ImmutableArray<Origin> Lines, Origin? Fallback, Lazy<string[]?> Source);
 
     public static int Run(string output, bool quiet)
     {
@@ -133,7 +136,7 @@ public static class Report
             if (!r.TryGetProperty("start_pos", out var start) ||
                 !start.TryGetProperty("line", out var lineNumber)) continue;
 
-            var precise = Containing(module, lineNumber.GetInt32());
+            var precise = Containing(module, FirstContentLine(module, r, lineNumber.GetInt32()));
 
             // A warning that only maps to the module's fallback is almost never about the
             // program: F* warns about its own caches, its include path and its options,
@@ -173,6 +176,37 @@ public static class Report
         }
 
         return $"{where}{(severity == "Warning" ? "warning" : "error")}: {Text(message)}";
+    }
+
+    private static int FirstContentLine(Module module, JsonElement range, int original)
+    {
+        if (!range.GetProperty("start_pos").TryGetProperty("col", out var startColumn) ||
+            !range.TryGetProperty("end_pos", out var end) ||
+            !end.TryGetProperty("line", out var endLine) ||
+            !end.TryGetProperty("col", out var endColumn))
+            return original;
+
+        var firstColumn = startColumn.GetInt32();
+        var lastLine = endLine.GetInt32();
+        var lastColumn = endColumn.GetInt32();
+        if (original < 1 || firstColumn < 0 || lastLine <= original || lastColumn < 0)
+            return original;
+        var source = module.Source.Value;
+        if (source is null || lastLine > source.Length ||
+            firstColumn > source[original - 1].Length || lastColumn > source[lastLine - 1].Length)
+            return original;
+
+        // F* can start a range at the preceding line's end. Skip only whitespace,
+        // within the end-exclusive range; a broad range that starts in code stays put.
+        for (var line = original; line <= lastLine; line++)
+        {
+            var text = source[line - 1];
+            var limit = line == lastLine ? lastColumn : text.Length;
+            for (var column = line == original ? firstColumn : 0; column < limit; column++)
+                if (!char.IsWhiteSpace(text[column]))
+                    return line;
+        }
+        return original;
     }
 
     private static Origin? Containing(Module module, int line)
@@ -221,9 +255,18 @@ public static class Report
                 ? At(0, f)
                 : null;
 
-            modules[file] = new Module(file, lines.ToImmutable(), fallback);
+            var generated = Path.Combine(Path.GetDirectoryName(path)!, Path.GetFileName(file));
+            modules[file] = new Module(file, lines.ToImmutable(), fallback,
+                new Lazy<string[]?>(() => ReadSource(generated)));
         }
         return modules.ToImmutable();
+
+        static string[]? ReadSource(string file)
+        {
+            try { return File.ReadAllLines(file); }
+            catch (IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+        }
 
         // The map is written in LSP's zero-based convention; a diagnostic on a command
         // line is one-based, and so is Roslyn's.

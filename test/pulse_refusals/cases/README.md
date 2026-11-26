@@ -61,6 +61,8 @@ a third of it.
 | `AliasedArrays` | Two array parameters are separate; a caller cannot pass one twice. |
 | `AliasedObjects` | The same, for objects. |
 | `FracMutates` | A write needs full ownership, which `[Frac]` does not grant. |
+| `WriteAfterShare` | A full-ownership call after sharing without gathering is refused at that call, not the preceding share. |
+| `WriteAfterSharedRead` | The same refusal after a discarded fractional read is located at the write, not the discarded read or a later statement. |
 | `BorrowNotReturned` | A span's borrow is given back before the parent is spoken about again. |
 
 ## Objects and inheritance

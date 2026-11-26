@@ -306,8 +306,14 @@ maps each message through that, and writes `verification.txt` — a flat tab-sep
 not JSON, because it is read inside a Roslyn analyzer where a dependency that fails to load
 is a silently missing feature rather than an exception.
 
-Three properties are deliberate:
+These properties are deliberate:
 
+* **Only leading whitespace is skipped.** When a range starts just after the preceding
+  generated statement's semicolon, mapping its line alone blames that statement. The
+  reporter uses the start column and generated text to advance to the first non-whitespace
+  character within the end-exclusive range. A range starting in code keeps that location;
+  it is not mapped to its last statement. Missing source text or incomplete or invalid
+  positions retain the original start-line mapping.
 * **The message is F*'s, verbatim.** Only the location changes. A tool that rewrote a
   prover's explanation into something friendlier would be paraphrasing a proof it did not
   perform, and the first time the paraphrase was wrong there would be no way to tell.
