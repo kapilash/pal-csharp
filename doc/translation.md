@@ -10448,3 +10448,352 @@ allocate) are the case.
   `ThrowConcurrentOperation`, `ThrowIndexArgumentOutOfRange` and `ThrowVersionCheckFailed`
   carry `[Throws]` and `[Ensures("false")]`; their bodies (a `throw`) are translated and
   checked against these contracts.
+
+## 34. Threads and locks
+
+**Status: specified, not implemented.** This section precedes the emitter, per §0 rule 1.
+The Pulse library it targets exists and verifies: `Pulse.Lib.Conc.Lock` and
+`Pulse.Lib.Conc.Thread`, in the separate `pulse-conc` repository, with a client
+(`test/ConcClient.fst` there) that is the hand-executed image of the programs below.
+
+Scope: **threads, and locks whose re-entry deadlocks.** `async`/`await`, the thread pool,
+`Task`, and every re-entrant lock are out of scope, and the last of those is refused rather
+than approximated (R34.2). What a proof of a concurrent program establishes is
+**partial correctness and freedom from data races**. If a method blocks, its contract
+holds only if it returns (R34.9). Deadlock is not ruled out.
+
+### R34.1 The library
+
+`Pulse.Lib.Conc.*` is vendored into `pulse/conc/` at a commit recorded in
+`pulse/conc/PIN`, and is verified by `make lib` with the rest of the support library. Its
+modules are language-neutral: they have no `Int32` and know no C#. Every one has an
+interface and a verified implementation, so the library adds **no axiom**. It is not trust
+free, though. A translated program runs `SemaphoreSlim` and `Thread`, not the reference
+implementations in `pulse-conc`, and the claim that the .NET types implement the
+interfaces is trusted (*Trusted (§34)*). The rules below are written to keep that claim
+small: each binds one .NET member to one library operation with the same contract.
+
+Generated modules name the library as `module L = Pulse.Lib.Conc.Lock` and
+`module T = Pulse.Lib.Conc.Thread`, never `Pulse.Lib.SpinLock`. The point of the
+interface is that a different implementation, such as the verified C# lock of a later
+milestone, can be substituted under it without changing a single generated proof.
+
+### R34.2 The lock is `new SemaphoreSlim(1, 1)`
+
+A **lock** is a field of type `System.Threading.SemaphoreSlim` initialised with exactly
+`new SemaphoreSlim(1, 1)`, both arguments the literal `1`. Its type is `L.lock`.
+`Wait()` is `L.acquire` and `Release()` is `L.release` (R34.7). Any other constructor
+call is PALCS0741, and so is any other member: `Wait(timeout)`, `Wait(token)`, `WaitAsync`,
+`CurrentCount`, `AvailableWaitHandle`, `Dispose`.
+
+Both arguments are load-bearing.
+
+* **The maximum must be 1.** `new SemaphoreSlim(1)` has a maximum of `int.MaxValue`, so
+  two `Release()`s let two threads in. `L.release` consumes the `lock_acquired` receipt,
+  so the second release fails to verify anyway, but a program that relies on that would be
+  depending on the proof to compensate for a binding that does not say what the runtime
+  does. A binding has to be faithful on its own.
+* **The initial count must be 1.** A semaphore created at 0 is a lock created *held*,
+  which `L.new_lock` cannot express (it spends the invariant at creation).
+
+Why a semaphore and not C#'s `lock`: **`lock`, `Monitor.Enter`/`Exit`,
+`System.Threading.Lock` and `System.Threading.Mutex` are re-entrant.** `L.acquire` hands
+out the invariant `v` and asks for nothing but a share of `lock_alive`, which is sound only
+because a second `acquire` by the holder never returns. On a re-entrant lock it *does*
+return, and the re-entering code is verified assuming an invariant its caller may have
+broken:
+
+```csharp
+lock (_gate) {
+    _count++;          // invariant (_count == _items.Count) broken
+    Helper();          // Helper re-enters lock(_gate) and is proved assuming the invariant
+    _items.Add(x);
+}
+```
+
+That is a false theorem about a real program, not an incompleteness. The `lock` statement
+and every `Monitor` member are therefore **PALCS0740**, and so are the other two types.
+A `SemaphoreSlim` re-entered by its holder blocks forever, which is the behaviour the
+contract assumes: the `Helper` above deadlocks and proves nothing false.
+(`ReaderWriterLockSlim` with its default `LockRecursionPolicy.NoRecursion` throws on
+re-entry rather than returning, which is also faithful, and is the natural binding for a
+later `Pulse.Lib.Conc.RWLock`.)
+
+### R34.3 A shared class
+
+A `sealed class` that declares a lock field (R34.2) and at least one field marked
+`[GuardedBy("f")]`, where `f` names the lock field, is a **shared class**. The lock field
+must be `readonly`, so it is never replaced while a thread is inside it. Every other
+instance field must be either `[GuardedBy]` or `readonly`:
+
+| Field | Access | Lives in |
+|---|---|---|
+| the lock, `readonly` | anywhere | the frozen record |
+| `readonly` | anywhere; written only by the constructor | the frozen record |
+| `[GuardedBy("_gate")]` | only between `_gate.Wait()` and `_gate.Release()` | the guarded cell, owned by the lock |
+
+A mutable field that is neither is **PALCS0742**. It has no ownership story: the object
+is shared, so no thread owns it, and the field is not behind the lock, so no critical
+section owns it either. This is a translation refusal in the sense of §0 (a field with no
+ownership story), not a prediction of what the prover will say.
+
+A shared class has exactly one lock (a second lock field is PALCS0743), and `[GuardedBy]`
+naming anything but the class's lock field is PALCS0744. Several locks per object,
+and fields guarded by another object's lock, are §34's first open items.
+
+```csharp
+public sealed class Tally
+{
+    private readonly SemaphoreSlim _gate = new SemaphoreSlim(1, 1);
+    private readonly int _limit;
+    [GuardedBy("_gate")] private int _count;
+
+    [Invariant("0 <= _count && _count <= _limit")]
+    ...
+}
+```
+
+### R34.4 Representation: a frozen record and a guarded cell
+
+A shared class `C` emits **two** records:
+
+```fstar
+noeq type class_C__guarded = { fld_g₁: T₁; … }                       (* the [GuardedBy] fields *)
+noeq type class_C__raw     = { fld_gate: L.lock; fld_cell: B.box class_C__guarded;
+                               fld_r₁: R₁; … }                       (* the readonly fields  *)
+type class_C = B.box class_C__raw
+```
+
+R3.7 puts all of a class's fields in one record behind one `Box`. That cannot work here,
+because a `Box` is all or nothing. A thread must read `fld_gate` *before* it holds the
+lock, so it needs a share of the box. Every write to a guarded field rewrites the record,
+so it needs all of the box. A single box cannot be shared by many readers and written
+under a lock at the same time.
+
+C#'s memory model does not have this problem: each field of an object is its own
+location. Splitting the record by access discipline restores that granularity, and it is
+the only change. `class_C__raw` is written exactly once, by the constructor, and never
+again, so a share of it is as good as the whole. That is Pony's `val` (an immutable
+object, readable through any share, forever), and it is what makes R34.6's handle
+freely copyable.
+
+### R34.5 The lock invariant
+
+The lock owns the guarded cell, the resources of the guarded fields, and the class's
+`[Invariant]` clauses:
+
+```fstar
+let class_C__locked (r: class_C__raw) : slprop =
+  exists* (g: class_C__guarded) (contents_f: Seq.seq ⟦T⟧) … .
+    B.pts_to r.fld_cell g **
+    <the resource of each guarded field, as R3.10a> **
+    pure (<bounds> /\ <the [Invariant] clauses>)
+```
+
+It is R3.10's invariant with the frozen record as a parameter instead of an existential.
+An `[Invariant]` clause may name guarded fields and `readonly` fields. The readonly
+fields are read from `r`, so `0 <= _count && _count <= _limit` relates the guarded state
+to a constant of the object.
+
+**A shared class has no `[Model]`** (PALCS0745). A model is the value of an object that a
+caller tracks across a call (`Count == Old(Count) + 1`), and the state of a shared object
+has no such value: between any two instructions of one thread, another thread may change
+it. A caller can know only what the lock always guarantees (the invariant) and what never
+changes (the readonly fields). The second is the frozen record, so for a shared class,
+**`r` is the model.** A `[Spec]` member of a shared class may read `readonly` fields,
+which is R3.9c with the frozen record in place of the model, and a `[Spec]` member that
+reads a guarded field is PALCS0523, as before, and for the same reason.
+
+### R34.6 The handle
+
+```fstar
+let class_C__shared ([@@@mkey] this: class_C) (r: class_C__raw) : slprop =
+  exists* (p: perm). B.pts_to this #p r ** L.lock_alive r.fld_gate #p (class_C__locked r)
+```
+
+Every occurrence of `C` as a parameter, a receiver, a result or a captured variable carries
+`class_C__shared x r`, with `r` a ghost binder. An instance method's receiver is
+`preserves class_C__shared this r`. A contract names a readonly field as a projection of
+`r`, so it needs no `Old`, because `r` does not change.
+
+The handle is **duplicable**. The generated module proves the instance by `B.share` and
+`L.share`, as `Pony.Caps.dup_val` does. It is also **`is_send`** whenever
+`class_C__locked r` is, which holds when every guarded field's resource is sendable.
+Copying a C# reference to a shared object (passing it, storing it in a local, capturing it
+in a thread) is `dup`.
+
+This is not R5.13's permission split, which F25 says Pulse never guesses and which
+pal-csharp therefore leaves to the author as `Pal.Share`. A split divides something
+somebody *owns*, and the author chooses the fractions. A shared object is owned by
+nobody. Its handle is "some share", the same in every copy, and copying it chooses
+nothing. `dup` is the image of a C# reference copy, determined by the construct alone.
+It is not a proof step, and rule 3 does not apply to it.
+
+### R34.7 `Wait()` and `Release()`: the critical section
+
+```csharp
+_gate.Wait();                         L.acquire r.fld_gate; unfold (class_C__locked r);
+…                                     …
+_gate.Release();                      fold (class_C__locked r); L.release r.fld_gate;
+```
+
+The `unfold` and the `fold` are R4.10's bracket. For an ordinary class the bracket opens
+on method entry. For a shared class it opens at `Wait()`, because `Wait()` is the point
+where the thread comes to own the fields. Inside the bracket a guarded field is read and
+written through `r.fld_cell` exactly as R3.12 writes an owned object's fields. At the
+`fold` the `[Invariant]` must hold again, and that is the obligation that makes the
+critical section correct.
+
+Each rule below is a consequence of the bracket, and none of them is a frontend check:
+
+* **A guarded field touched outside a critical section** translates the same way and fails
+  in Pulse, because `B.pts_to r.fld_cell _` is not in the context. This is
+  `read_unlocked` in `pulse-conc/test/ConcClient.fst`. A frontend check would be a
+  silhouette of this rule (§0): it would fire on the shapes it was written for and miss
+  the rest.
+* **`Release()` without `Wait()`** fails at `L.release`, which needs `lock_acquired`.
+* **`Release()` by a thread other than the one that waited** fails too. `lock_acquired`
+  has no `is_send` instance, so the receipt cannot reach another thread (`send_receipt`
+  in the same file). .NET permits it on a semaphore; the contract is deliberately
+  stricter, so that a later owner-tracking implementation can replace this one.
+* **`Wait()` by the holder** verifies and deadlocks, and code after it is never reached.
+  This is the partial-correctness reading of R34.9, and it is exactly the case in which a
+  re-entrant lock would have proved a false theorem (R34.2).
+* **A `return` or a `[Throws]` exit between `Wait()` and `Release()`** leaves the lock
+  held. Pulse accepts it (resources are affine), and C# does the same, because `finally`
+  is still refused (PALCS0614): the program that verifies is the program that leaks the
+  lock. Leak-freedom of locks is not claimed.
+
+`Release()`'s `int` result (the previous count) must be discarded, so `Release()` stands
+only in statement position (otherwise PALCS0741). `Wait()` and `Release()` may name the
+lock of a shared object other than `this` through a local or parameter `o._gate`, by the
+same rule with `o`'s frozen record.
+
+### R34.8 Construction is publication
+
+A constructor of a shared class translates as R4.12 does, up to its last statement, with
+the guarded fields written into a freshly allocated `fld_cell`. The lock is created
+**at the end of the constructor**, when the object is returned:
+
+```fstar
+  (* … the constructor body, writing the guarded cell … *)
+  fold (class_C__locked r);
+  let gate = L.new_lock (class_C__locked r);
+  let this = B.alloc { fld_gate = gate; fld_cell = cell; … };
+  fold (class_C__shared this r);
+  this
+```
+
+This moves the C# `new SemaphoreSlim(1, 1)` from the field initialiser (which runs first)
+to the constructor's exit. It is the one place in §34 where emitted Pulse does not follow
+the C# order, so the justification has to be exact. Creating an available
+`SemaphoreSlim` has no effect except an allocation. The lock cannot be waited on before the
+object is reachable by another thread, and it is reachable only once the constructor
+returns, provided the constructor does not let `this` escape. So:
+
+* In a shared class's constructor, `this` may be used only to read and write its own
+  fields. Passing `this` anywhere, calling an instance method, and `Wait()` or `Release()`
+  are **PALCS0746**.
+* At the `fold`, the `[Invariant]` must hold of the guarded fields as the constructor
+  leaves them. This is the obligation R4.12 already has for an ordinary class.
+
+Creating the lock in place would need a lock that is created holding nothing and is given
+its invariant later. `L.new_lock` spends the invariant at creation, as
+`Pulse.Lib.SpinLock` does, because the invariant is allocated with the lock.
+
+### R34.9 Blocking and divergence
+
+A method is **blocking** if its body calls `Wait()`, `Join()` (R34.10), or a blocking
+method. Blocking is computed once, on the whole-program call graph that `CheckCallCycles`
+already builds (R10.6), and is read by the emitter (rule 3a). A blocking method emits
+`divergent fn`. Its contract means **if it returns, the postcondition holds**, which is all
+that a method that waits on another thread can honestly promise. Loop measures and
+`[Decreases]` are still required: a loop that does not terminate is still a bug, even in
+a method that may wait.
+
+The ordinary `fn` of a non-blocking method may not call a `divergent fn` (F2). Divergence
+therefore propagates up the call graph, and the analysis finds it rather than leaving the
+emitter to fail on the first call that crosses the line.
+
+### R34.10 Threads: `new Thread(() => M(…))`, `Start()`, `Join()`
+
+```csharp
+var t = new Thread(() => M(a₁, …, aₙ));   let t = T.create ⟦pre⟧ ⟦post⟧ (fun () -> M a₁ … aₙ);
+t.Start();                                 T.start t;
+…
+t.Join();                                  T.join t;
+```
+
+`⟦pre⟧` and `⟦post⟧` are `M`'s own `requires` and `ensures` (with `Result` discarded),
+instantiated at the captured arguments. The thread is therefore exactly a call of `M`,
+started now and finished at `Join()`:
+
+* an argument that `M` **owns** (an array, an owned object) moves into the thread at
+  `Start()` and comes back at `Join()` with what `M`'s `ensures` says about it. A use of
+  it in between fails to verify, which is a data race ruled out;
+* an argument that is a **shared object** (R34.6) is `dup`ed at `Start()`, so the starting
+  thread keeps its own handle;
+* a scalar argument is a value.
+
+The shape is restricted, and each restriction is a translation refusal:
+
+* **The lambda's body is a single call** of a verified method, whose arguments are
+  locals, parameters, `this` or constants (otherwise PALCS0748). A thread whose body is a
+  block would need a contract that C# gives no place to write. The method's contract
+  supplies it.
+* **A captured variable is never assigned after the lambda** (otherwise PALCS0747). A C#
+  lambda captures *variables*, not values, so a later assignment is visible to the
+  thread, and is a race. The Pulse closure captures values, so translating such a program
+  would verify a different one.
+* **`M` declares no `[Throws]`** (otherwise PALCS0748). An exception that escapes a .NET
+  thread ends the process, which `Join()` cannot report.
+* **The `Thread` is a local** on which `Start()` and `Join()` are called directly, each at
+  most once. Storing it, passing it, and every other `Thread` member are PALCS0749.
+  `Start()` twice and `Join()` twice need not be refused. The first consumes `unstarted`
+  and the second consumes `joinable`, so either fails in Pulse (`start_twice` in
+  `ConcClient.fst`). Never calling `Join()` is allowed: the thread's postcondition is
+  dropped.
+
+`T.start` requires `is_send ⟦pre⟧` and `T.create` requires `is_send ⟦post⟧`. These are
+typeclass constraints, solved where the resources are sendable. That covers scalars,
+arrays and boxes, shared handles (R34.6), and non-recursive object invariants. A recursive
+predicate needs its instance proved by recursion (`Pony.Caps.is_send_list`). Until the
+emitter generates those instances, a thread that moves a recursive structure fails with
+F\*'s *Could not solve typeclass constraint*, which is an incompleteness and is honest.
+
+### R34.11 Why sequential consistency may be assumed
+
+Pulse's model is sequentially consistent, and .NET's memory model is weaker. Every program
+§34 accepts is **data-race free** by construction: a non-`readonly` field of a shared
+object is reachable only inside a critical section, and owned data is reachable by one
+thread at a time. For data-race-free programs, `SemaphoreSlim`'s acquire/release ordering
+and `Thread.Start`/`Join`'s happens-before edges are what make every execution behave
+sequentially consistently. That is the standard DRF-SC guarantee, and it is listed below
+as trusted. `Volatile`, `Interlocked` and unsynchronised `readonly` publication are not
+used by anything §34 accepts.
+
+### Trusted (§34)
+
+* `new SemaphoreSlim(1, 1)`, `Wait()` and `Release()` implement `Pulse.Lib.Conc.Lock`'s
+  `new_lock`, `acquire` and `release`. In particular, `Wait()` by the holder does not return,
+  and `Wait()`/`Release()` order memory as acquire and release.
+* `new Thread(f)`, `Start()` and `Join()` implement `Pulse.Lib.Conc.Thread`'s `create`,
+  `start` and `join`. Everything the thread did happens-before `Join()` returns.
+* DRF-SC: a data-race-free program on .NET observes only sequentially consistent
+  executions (R34.11).
+* The reference implementations in `pulse-conc` (`Pulse.Lib.SpinLock`, `fork'`,
+  `ConditionVar`) are verified, and are not what runs. They show the contracts are
+  consistent; they say nothing about .NET.
+
+### Not yet (§34)
+
+* Several locks per object, and a field guarded by another object's lock.
+* A private helper that runs inside the caller's critical section (`[Holds("_gate")]`),
+  which needs a contract over the unfolded guarded state.
+* `ReaderWriterLockSlim` (NoRecursion) over a `Pulse.Lib.Conc.RWLock`; `CountdownEvent`
+  over a `Pulse.Lib.Conc.Counter` (pal-go's `WaitGroup` tokens); a channel.
+* Threads stored in arrays (a pool of workers), which needs an iterated `joinable`.
+* `Interlocked` and a lock written in C# and verified against `Pulse.Lib.Conc.Lock`, which
+  would replace the first trusted bullet above with `Interlocked.CompareExchange` (the
+  primitive Pulse itself trusts) and a park/unpark pair whose contract is `emp`.
+* Thread-local state as `on l (…)` (Pulse.Lib.Send), as in `Pony.Actor`'s `owned`.
