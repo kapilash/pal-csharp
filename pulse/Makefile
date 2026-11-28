@@ -22,7 +22,9 @@ FSTAR = $(FSTAR_EXE) \
 	--already_cached 'Prims,FStar,Pulse.Nolib,Pulse.Class,Pulse.Lib,PulseCore' \
 	--include $(CACHE_DIR)
 
-FSTAR_FILES := $(wildcard *.fst) $(wildcard *.fsti)
+# conc/ is Pulse.Lib.Conc.*, vendored from pulse-conc (tools/vendor-pulse-conc.sh). It is
+# verified here with the rest, into the same cache.
+FSTAR_FILES := $(wildcard *.fst) $(wildcard *.fsti) $(wildcard conc/*.fst) $(wildcard conc/*.fsti)
 
 .depend: $(FSTAR_FILES)
 	@mkdir -p $(CACHE_DIR)

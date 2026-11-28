@@ -10467,8 +10467,13 @@ holds only if it returns (R34.9). Deadlock is not ruled out.
 
 ### R34.1 The library
 
-`Pulse.Lib.Conc.*` is vendored into `pulse/conc/` at a commit recorded in
-`pulse/conc/PIN`, and is verified by `make lib` with the rest of the support library. Its
+`Pulse.Lib.Conc.*` is vendored into `pulse/conc/` from
+[pulse-conc](https://github.com/kapilash/pulse-conc) by `tools/vendor-pulse-conc.sh`, which
+copies the files from a commit's tree and records the commit and every file's SHA-256 in
+`pulse/conc/PIN`. `make -C test` runs `tools/vendor-pulse-conc.sh --check`, so an edit made
+in place fails the gate: a change to the library is made upstream and re-vendored.
+`tools/run-fstar.sh` puts `pulse/conc` on every include path, and `make lib` verifies it
+with the rest of the support library, into the same cache. Its
 modules are language-neutral: they have no `Int32` and know no C#. Every one has an
 interface and a verified implementation, so the library adds **no axiom**. It is not trust
 free, though. A translated program runs `SemaphoreSlim` and `Thread`, not the reference

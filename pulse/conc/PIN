@@ -1,0 +1,9 @@
+# Pulse.Lib.Conc.*, vendored by tools/vendor-pulse-conc.sh. Do not edit these files
+# here: change pulse-conc and re-vendor. Checked by tools/vendor-pulse-conc.sh --check.
+repo=https://github.com/kapilash/pulse-conc
+commit=28ce0cab65daea5ba46e7eb45e4cb780bf71a248
+# files
+46c74bfa4ba7b1803f7cd7f438fa91549ece1ea9d35f960967ac6db29851aea3  Pulse.Lib.Conc.Lock.fst
+3efb3027b8aba0cc4234ec515126d05293686aa86b80f63648da51872800a98d  Pulse.Lib.Conc.Lock.fsti
+d66fc75885a1c965876c75aee4600ee48135a4664b88ed60ee2815a9011bc294  Pulse.Lib.Conc.Thread.fst
+f6897eafb071a47dd01b9a9bb7d4ac311942be1b61098443be4ce43e0db3271a  Pulse.Lib.Conc.Thread.fsti

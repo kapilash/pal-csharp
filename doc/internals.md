@@ -237,6 +237,7 @@ exit status, which `set -o pipefail` in `test/verify.mk` preserves through the p
 | `Arith` | C#'s `/` and `%` at spec level (`cdiv`, `crem`), and general facts about integer arithmetic — residues, and what makes a moving origin sound |
 | `Int32`, `Casts`, `Inhabited` | the machine-integer model and the `int`↔`SizeT` bridge |
 | `Assumptions` | the one thing assumed (`recover`, §8.4), gathered where it can be read |
+| `conc/Pulse.Lib.Conc.*` | **vendored** from pulse-conc (`tools/vendor-pulse-conc.sh`, pinned in `conc/PIN`): `Lock` and `Thread`, the language-neutral targets of §34. Not edited here |
 
 This is the *other* place proof help may live (`translation.md` §0 rule 3). A lemma belongs
 here if it is a general fact — about sequences, about arrays, about integers — usable by

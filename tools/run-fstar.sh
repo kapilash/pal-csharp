@@ -15,4 +15,5 @@ if [[ ! -x "$FSTAR" ]]; then
   exit 1
 fi
 
-exec "$FSTAR" ${OTHERFLAGS:-} --include "$REPO_DIR/pulse" "$@"
+# pulse/conc is Pulse.Lib.Conc.*, vendored from pulse-conc (tools/vendor-pulse-conc.sh).
+exec "$FSTAR" ${OTHERFLAGS:-} --include "$REPO_DIR/pulse" --include "$REPO_DIR/pulse/conc" "$@"

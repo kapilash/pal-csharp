@@ -13,7 +13,8 @@ args = parser.parse_args()
 root = Path(__file__).resolve().parent.parent
 manifest = root / "doc/trusted-sources.sha256"
 sources = []
-for path in sorted((root / "pulse").glob("*.fst*")):
+# pulse/conc is vendored (tools/vendor-pulse-conc.sh) and scanned like the rest.
+for path in sorted([*(root / "pulse").glob("*.fst*"), *(root / "pulse" / "conc").glob("*.fst*")]):
     # Interface-only modules may assert arbitrary types without an `assume` keyword.
     # Including comments in this conservative scan can only add review obligations.
     interface_only = path.suffix == ".fsti" and not path.with_suffix(".fst").exists()
