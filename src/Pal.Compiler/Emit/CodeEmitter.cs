@@ -201,7 +201,13 @@ public sealed class CodeEmitter(
         // Keep the CLR length fact available when the array's ownership is folded away.
         foreach (var name in plan.SlotOrder)
             if (plan.Slots[name] is { Kind: SlotKind.Array, Consumed: true } array)
-                Line($"A.pts_to_len {array.Binder};");
+            {
+                if (!IrArrayType.Jagged(array.Type)) Line($"A.pts_to_len {array.Binder};");
+                // R4.12b, R35.5. A `[Consumes]` array is the method's to keep: a path that
+                // stores it moves it (and takes it off this list), and a path that does not
+                // drops it at the exit, which is what the garbage collector does with it.
+                _objectLocals.Add(array);
+            }
 
         if (method is { IsConstructor: true, ReturnType: IrClassType built })
         {

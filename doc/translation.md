@@ -10833,11 +10833,11 @@ used by anything §34 accepts.
 
 ## 35. Arrays of arrays
 
-**Status: implemented for parameters, results and locals** (R35.1–R35.7): the
-acceptance test is `test/jagged_array`, with its variant, four `test/pulse_refusals`
-cases (`Jagged*`) and two `test/diagnostics` cases. **Not yet:** jagged fields and
-`[GuardedBy]` jagged fields (R35.8), a loop with a jagged array live across it, and a row
-passed as a call argument. The library is `Pulse.Lib.CSharp.Jagged`, and
+**Status: implemented for parameters, results, locals and fields** (R35.1–R35.8): the
+acceptance tests are `test/jagged_array` and `test/jagged_field`, each with its variant,
+five `test/pulse_refusals` cases (`Jagged*`) and two `test/diagnostics` cases. **Not
+yet:** `[GuardedBy]` jagged fields (which wait on §34), a loop with a jagged array live
+across it, and a row passed as a call argument. The library is `Pulse.Lib.CSharp.Jagged`, and
 `test/pulse_facts/JaggedFacts.fst` is the hand-executed image of the rules (F90–F92).
 
 A **jagged array** `T[][]` is an outer array whose elements are references, each `null`
@@ -10900,7 +10900,11 @@ half:
 | `a[i][j]` | `Seq.index (snd (Seq.index m i)) j` |
 | `a[i] == null`, `a[i] != null` | `A.is_null (fst (Seq.index m i))`, its negation (F90) |
 
-`Old(…)` of any of these reads the pre-state `m`. Reference equality between two rows is
+`Old(…)` of any of these reads the pre-state `m`. A quantifier over slots is triggered on
+the slot, `Seq.index m k`, which both readings of a row contain: a pattern on
+`snd (Seq.index m k)` would not fire on the `fst` of a null test, and an invariant that
+says both (`slots[k] != null && slots[k].Length == size`) would not re-prove itself at a
+fold. Reference equality between two rows is
 not in the vocabulary yet. The well-formedness obligations
 are the ordinary ones for each `Seq.index`: `0 <= i < a.Length` for a slot, and
 `0 <= j < a[i].Length` for an element. In a `Pal.Forall` they come from the quantifier's
@@ -10973,7 +10977,9 @@ one operation. `write` then moves `⟦e⟧`'s resource into the slot:
   The local no longer owns the row, so a later `b[0] = 1` fails in Pulse
   (`JaggedUseAfterPut`). A **parameter** stored into a slot is kept by the method, so it
   is declared `[Consumes]`, exactly as one stored into a field is (R4.12b): its contract
-  then does not promise to hand it back;
+  then does not promise to hand it back. On a path that does not store it (a pool's
+  `Return` that turns a buffer away), it is dropped at the exit, which is what the
+  garbage collector does with it;
 * `null`: a fresh null from `NA.alloc_null`, as R24.7 writes a null field;
 * `new T[n]`: the fresh array, wrapped by `NA.intro`;
 * another slot, `a[i] = a[j]`: a move out of `j` (R35.4) then this rule.
@@ -11011,13 +11017,24 @@ holds (`var b = a[i]; a[i][0] = 1;`) fails for the same reason: the slot is a ho
   (PALCS0305, as R4.9). A move out at `p` yields the row at `p`.
 * **A jagged field** contributes `J.full r.fld_f m_f` to the object invariant, with `m_f`
   an existential, exactly as R3.10a has an array field's contents. The field name denotes
-  `m_f` in `[Invariant]` clauses through R35.2.
+  `m_f` in `[Invariant]` clauses through R35.2. The class's share and gather (R4.9a)
+  split and rejoin it with `J.share` and `J.gather`, which act on every row at once;
+  `J.gather` is stated for two `full` halves, which is the only state a folded invariant
+  holds it in.
 * **A `[GuardedBy]` jagged field** (R34.5) does the same inside the lock invariant. The
   `fold` before `Release()` is a boundary, so a critical section that moves a row out
   must fill the slot (with `null` or another row) before it releases the lock. That is
   exactly what a pool's `Rent` does.
 
 ### Not yet (§35)
+
+* **A join that loses an array field (not specific to §35).** An `if` whose arm writes a
+  scalar field and then falls through to the end of the method leaves the object's record
+  as a `match` on the condition at the join, and the array field's ownership is then
+  stated of a projection of that `match`, which Pulse cannot find. A flat `int[]` field
+  fails the same way (reproduced while writing `test/jagged_field`). Written with an early
+  return, the fold happens inside each arm and the method verifies; `Shelf.Put` is written
+  so.
 
 * Array initializers, and `T[][]` covariance (`object[] o = new string[1][]` is C#,
   and is out of scope like every covariant array store).

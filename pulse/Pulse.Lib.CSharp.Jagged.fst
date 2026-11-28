@@ -359,3 +359,124 @@ fn close (#t: Type0) (#p: perm) (#m: model t) (#own: Seq.seq bool) (a: A.array (
   rewrite (rows p m own 0) as (rows p m (all (Seq.length m)) 0);
   fold (pts_to a #p m (all (Seq.length m)));
 }
+
+(* ------------------------------ fractions ------------------------------ *)
+
+ghost
+fn share_slot (#t: Type0) (r: row t) (p: perm) (b: bool)
+  requires slot r p b
+  ensures  slot r (p /. 2.0R) b ** slot r (p /. 2.0R) b
+{
+  if b {
+    slot_elim r p;
+    NA.share (fst r);
+    slot_intro r (p /. 2.0R);
+    slot_intro r (p /. 2.0R);
+  } else {
+    slot_empty_elim r p;
+    slot_empty_intro r (p /. 2.0R);
+    slot_empty_intro r (p /. 2.0R);
+  }
+}
+
+ghost
+fn rec share_rows (#t: Type0) (p: perm) (m: model t) (own: Seq.seq bool) (k: nat)
+  requires rows p m own k
+  requires pure (Seq.length own == Seq.length m)
+  ensures  rows (p /. 2.0R) m own k ** rows (p /. 2.0R) m own k
+  decreases (Seq.length m - k)
+{
+  if (k < Seq.length m) {
+    rows_cons p m own k;
+    rows_cons (p /. 2.0R) m own k;
+    rewrite (rows p m own k) as (slot (Seq.index m k) p (Seq.index own k) ** rows p m own (k + 1));
+    share_rows p m own (k + 1);
+    share_slot (Seq.index m k) p (Seq.index own k);
+    rewrite (slot (Seq.index m k) (p /. 2.0R) (Seq.index own k) ** rows (p /. 2.0R) m own (k + 1))
+         as (rows (p /. 2.0R) m own k);
+    rewrite (slot (Seq.index m k) (p /. 2.0R) (Seq.index own k) ** rows (p /. 2.0R) m own (k + 1))
+         as (rows (p /. 2.0R) m own k);
+  } else {
+    rows_nil p m own k;
+    rows_nil (p /. 2.0R) m own k;
+    rewrite (rows p m own k) as emp;
+    rewrite emp as (rows (p /. 2.0R) m own k);
+    rewrite emp as (rows (p /. 2.0R) m own k);
+  }
+}
+
+/// Split a jagged array in two halves of its permission: the outer array and every row.
+ghost
+fn share (#t: Type0) (a: A.array (A.array t)) (#m: model t) (#p: perm)
+  requires full a #p m
+  ensures  full a #(p /. 2.0R) m ** full a #(p /. 2.0R) m
+{
+  unfold (pts_to a #p m (all (Seq.length m)));
+  A.share a;
+  share_rows p m (all (Seq.length m)) 0;
+  fold (pts_to a #(p /. 2.0R) m (all (Seq.length m)));
+  fold (pts_to a #(p /. 2.0R) m (all (Seq.length m)));
+}
+
+ghost
+fn rec gather_rows (#t: Type0) (p0 p1: perm) (m0 m1: model t) (k: nat)
+  requires rows p0 m0 (all (Seq.length m0)) k ** rows p1 m1 (all (Seq.length m0)) k
+  requires pure (Seq.length m1 == Seq.length m0 /\
+                 (forall (j: nat). k <= j /\ j < Seq.length m0 ==> fst (Seq.index m0 j) == fst (Seq.index m1 j)))
+  ensures  rows (p0 +. p1) m0 (all (Seq.length m0)) k
+  ensures  pure (forall (j: nat). k <= j /\ j < Seq.length m0 /\ j < Seq.length m1 ==> snd (Seq.index m0 j) == snd (Seq.index m1 j))
+  decreases (Seq.length m0 - k)
+{
+  if (k < Seq.length m0) {
+    rows_cons p0 m0 (all (Seq.length m0)) k;
+    rows_cons p1 m1 (all (Seq.length m0)) k;
+    rows_cons (p0 +. p1) m0 (all (Seq.length m0)) k;
+    rewrite (rows p0 m0 (all (Seq.length m0)) k) as (slot (Seq.index m0 k) p0 (Seq.index (all (Seq.length m0)) k) ** rows p0 m0 (all (Seq.length m0)) (k + 1));
+    rewrite (rows p1 m1 (all (Seq.length m0)) k) as (slot (Seq.index m1 k) p1 (Seq.index (all (Seq.length m0)) k) ** rows p1 m1 (all (Seq.length m0)) (k + 1));
+    gather_rows p0 p1 m0 m1 (k + 1);
+    rewrite (slot (Seq.index m0 k) p0 (Seq.index (all (Seq.length m0)) k)) as (slot (Seq.index m0 k) p0 true);
+    rewrite (slot (Seq.index m1 k) p1 (Seq.index (all (Seq.length m0)) k)) as (slot (Seq.index m1 k) p1 true);
+    slot_elim (Seq.index m0 k) p0;
+    slot_elim (Seq.index m1 k) p1;
+    rewrite (NA.pts_to (fst (Seq.index m1 k)) #p1 (snd (Seq.index m1 k)))
+         as (NA.pts_to (fst (Seq.index m0 k)) #p1 (snd (Seq.index m1 k)));
+    NA.gather (fst (Seq.index m0 k)) #(snd (Seq.index m0 k)) #(snd (Seq.index m1 k)) #p0 #p1;
+    slot_intro (Seq.index m0 k) (p0 +. p1);
+    rewrite (slot (Seq.index m0 k) (p0 +. p1) true) as (slot (Seq.index m0 k) (p0 +. p1) (Seq.index (all (Seq.length m0)) k));
+    rewrite (slot (Seq.index m0 k) (p0 +. p1) (Seq.index (all (Seq.length m0)) k) ** rows (p0 +. p1) m0 (all (Seq.length m0)) (k + 1))
+         as (rows (p0 +. p1) m0 (all (Seq.length m0)) k);
+  } else {
+    rows_nil p0 m0 (all (Seq.length m0)) k;
+    rows_nil p1 m1 (all (Seq.length m0)) k;
+    rows_nil (p0 +. p1) m0 (all (Seq.length m0)) k;
+    rewrite (rows p0 m0 (all (Seq.length m0)) k) as emp;
+    rewrite (rows p1 m1 (all (Seq.length m0)) k) as emp;
+    rewrite emp as (rows (p0 +. p1) m0 (all (Seq.length m0)) k);
+  }
+}
+
+let rows_eq (#t: Type0) (m0 m1: model t)
+  : Lemma (requires Seq.length m0 == Seq.length m1 /\
+                    (forall (j: nat). j < Seq.length m0 ==>
+                       fst (Seq.index m0 j) == fst (Seq.index m1 j) /\ snd (Seq.index m0 j) == snd (Seq.index m1 j)))
+          (ensures m0 == m1)
+  = assert (Seq.equal m0 m1)
+
+/// Put two halves back together. Both are `full`, as every boundary is, and they agree.
+[@@allow_ambiguous]
+ghost
+fn gather (#t: Type0) (a: A.array (A.array t)) (#m0 #m1: model t) (#p0 #p1: perm)
+  requires full a #p0 m0 ** full a #p1 m1
+  ensures  full a #(p0 +. p1) m0 ** pure (m0 == m1)
+{
+  unfold (pts_to a #p0 m0 (all (Seq.length m0)));
+  unfold (pts_to a #p1 m1 (all (Seq.length m1)));
+  A.gather a #(refs m0) #(refs m1);
+  assert (pure (Seq.length (refs m0) == Seq.length m0 /\ Seq.length (refs m1) == Seq.length m1));
+  assert (pure (forall (j: nat). j < Seq.length m0 ==> Seq.index (refs m0) j == fst (Seq.index m0 j)));
+  assert (pure (forall (j: nat). j < Seq.length m1 ==> Seq.index (refs m1) j == fst (Seq.index m1 j)));
+  rewrite (rows p1 m1 (all (Seq.length m1)) 0) as (rows p1 m1 (all (Seq.length m0)) 0);
+  gather_rows p0 p1 m0 m1 0;
+  rows_eq m0 m1;
+  fold (pts_to a #(p0 +. p1) m0 (all (Seq.length m0)));
+}

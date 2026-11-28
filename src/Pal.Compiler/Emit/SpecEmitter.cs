@@ -929,7 +929,12 @@ public sealed class SpecEmitter(DiagnosticBag diagnostics)
                     // Emitted in the scope it occurs in, so the pattern is textually the
                     // term the body contains — `Old(a[k])` is the pre-state read.
                     var errors = probeBag.Items.Length;
-                    var text = probe.Emit(e, s).Text;
+                    // R35.2. A jagged row is triggered on the slot, `Seq.index m k`, which both
+                    // its readings contain (`fst …` for a null test, `snd …` for its contents);
+                    // a pattern on `snd …` would not match the `fst …` of a null test.
+                    var text = e is IrElement row && IrArrayType.Jagged(row.Array.Type)
+                        ? $"(Seq.index {probe.Emit(row.Array, s).Text} {probe.Math(row.Index, s)})"
+                        : probe.Emit(e, s).Text;
                     if (probeBag.Items.Length == errors && seen.Add(text))
                         candidates.Add((text, covers));
                     break;

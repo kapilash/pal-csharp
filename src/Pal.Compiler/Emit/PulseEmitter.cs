@@ -1846,8 +1846,8 @@ public sealed class PulseEmitter(DiagnosticBag diagnostics)
         }
         sb.AppendLine("  B.gather this;");
         foreach (var f in arrays)
-            sb.AppendLine(f.IsNullableArray
-                ? $"  NA.gather r.{Names.Field(f.Name)} #{Names.Contents(f.Name)} " +
+            sb.AppendLine(f.IsNullableArray || IrArrayType.Jagged(f.Type)
+                ? $"  {ArrayMod(f)}gather r.{Names.Field(f.Name)} #{Names.Contents(f.Name)} " +
                   $"#{Names.Alt(Names.Contents(f.Name))} #p #q;"
                 : $"  A.gather r.{Names.Field(f.Name)};");
         foreach (var f in objects)
@@ -1881,10 +1881,16 @@ public sealed class PulseEmitter(DiagnosticBag diagnostics)
     /// invariant's existentials against a context that holds two candidates for each.
     /// </summary>
     /// <summary>R24.7. The resource an array field is owned through.</summary>
-    public static string ArrayPts(IrFieldDecl f) => f.IsNullableArray ? "NA.pts_to" : "A.pts_to";
+    /// <summary>
+    /// The predicate an array field is owned through: <c>A.pts_to</c>, <c>NA.pts_to</c> for a
+    /// nullable one (R24.7), or <c>J.full</c> for a jagged one (R35.8), at its contents.
+    /// </summary>
+    public static string ArrayPts(IrFieldDecl f) =>
+        IrArrayType.Jagged(f.Type) ? "J.full" : f.IsNullableArray ? "NA.pts_to" : "A.pts_to";
 
     /// <summary>R24.7. The module whose <c>share</c>/<c>gather</c> an array field uses.</summary>
-    public static string ArrayMod(IrFieldDecl f) => f.IsNullableArray ? "NA." : "A.";
+    public static string ArrayMod(IrFieldDecl f) =>
+        IrArrayType.Jagged(f.Type) ? "J." : f.IsNullableArray ? "NA." : "A.";
 
     private static string Resources(
         IrClass c, ImmutableArray<IrFieldDecl> arrays, ImmutableArray<IrFieldDecl> objects,

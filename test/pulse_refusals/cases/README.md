@@ -71,6 +71,7 @@ a third of it.
 | `JaggedUseAfterPut` | A row written into a slot belongs to the jagged array, not to the writer (R35.5). |
 | `JaggedRowMaybeNull` | Reading through a row owes that the row is not null (R35.4). |
 | `JaggedTakeTwice` | One slot's row moves out once; a second move finds the slot empty (R35.7). |
+| `JaggedFieldHole` | An object that owns a jagged field fills every slot it emptied before it is given back: a free list that forgets to null the slot it handed out (R35.8). |
 
 ## Objects and inheritance
 
