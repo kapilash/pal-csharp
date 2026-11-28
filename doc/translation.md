@@ -10931,8 +10931,8 @@ lowering and nowhere else (rule 3a):
   NA.intro r; J.restore a i;
   ```
 
-  `NA.elim` needs `!A.is_null rs[i]`, so a `NullReferenceException` on `a[i][j]` is ruled
-  out by proof, not assumed away. `restore` records the row's new contents in `cs`.
+  `NA.elim` needs `!A.is_null (fst m[i])`, so a `NullReferenceException` on `a[i][j]` is ruled
+  out by proof, not assumed away. `restore` records the row's new contents in `m`.
 * **A move out.** `a[i]` is the initializer or right-hand side of a local, a field or a
   `return`. The row moves with the reference: `J.read a i; J.take a i`, and the slot is a
   hole until R35.5 fills it. The local now owns `NA.pts_to b …` and, under a non-null
