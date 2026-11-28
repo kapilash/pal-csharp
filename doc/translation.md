@@ -10455,7 +10455,12 @@ allocate) are the case.
 
 ## 34. Threads and locks
 
-**Status: specified, not implemented.** This section precedes the emitter, per §0 rule 1.
+**Status: implemented for shared classes with scalar guarded fields** (R34.2–R34.9): the
+acceptance test is `test/shared_class` (a class, its constructor, a critical section, and
+clients that pass, call and create shared objects), with its variant, three
+`test/pulse_refusals` cases (`Shared*`) and eight `test/diagnostics` cases. **Not yet:**
+threads (R34.10), the constructor escape rule (PALCS0746, R34.8), and guarded fields of
+array or class type (refused for now). This section preceded the emitter, per §0 rule 1.
 The Pulse library it targets exists and verifies: `Pulse.Lib.Conc.Lock` and
 `Pulse.Lib.Conc.Thread`, vendored from `pulse-conc`. `test/pulse_facts/SharedFacts.fst`
 is the hand-executed image of R34.3–R34.10 for a class `Tally` (its constructor, a
@@ -10673,7 +10678,9 @@ Each rule below is a consequence of the bracket, and none of them is a frontend 
   `read_unlocked` in `pulse-conc/test/ConcClient.fst`. A frontend check would be a
   silhouette of this rule (§0): it would fire on the shapes it was written for and miss
   the rest.
-* **`Release()` without `Wait()`** fails at `L.release`, which needs `lock_acquired`.
+* **`Release()` without `Wait()`** fails at the `fold` that precedes `L.release`: the
+  thread has no guarded state to hand back, so the missing `lock_acquired` receipt is
+  never even reached (`SharedReleaseUnheld`).
 * **`Release()` by a thread other than the one that waited** fails too. `lock_acquired`
   has no `is_send` instance, so the receipt cannot reach another thread (`send_receipt`
   in the same file). .NET permits it on a semaphore; the contract is deliberately
@@ -10751,6 +10758,11 @@ returns, provided the constructor does not let `this` escape. So:
 Creating the lock in place would need a lock that is created holding nothing and is given
 its invariant later. `L.new_lock` spends the invariant at creation, as
 `Pulse.Lib.SpinLock` does, because the invariant is allocated with the lock.
+
+**Reading the record once.** A shared object's raw record never changes, so a method
+reads it once, at its first use (`unfold`, `B.op_Bang`, `fold`), and the handle stays
+folded for the rest of the method. A call on the object, or handing it to another thread,
+then needs no bracket of its own: only the critical section opens anything.
 
 ### R34.9 Blocking and divergence
 

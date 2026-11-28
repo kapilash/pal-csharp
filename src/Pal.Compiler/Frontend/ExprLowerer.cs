@@ -898,7 +898,7 @@ public sealed partial class ExprLowerer(SemanticModel model, WellKnown known, Di
         // a struct, a class has a constructor *body* — it allocates — so there is a
         // function to call rather than a record to build.
         if (model.GetTypeInfo(node).Type is INamedTypeSymbol { TypeKind: TypeKind.Class } klass &&
-            known.HasModel(klass) && !Borrowing.IsView(klass, known))
+            (known.HasModel(klass) || known.IsSharedClass(klass)) && !Borrowing.IsView(klass, known))
         {
             if (model.GetSymbolInfo(node).Symbol is not IMethodSymbol ctor)
                 return Unsupported(node, loc);
@@ -1790,6 +1790,11 @@ public sealed partial class ExprLowerer(SemanticModel model, WellKnown known, Di
         // R3.9c: reading a member off an object. Only a [Spec] member is readable, because
         // a caller holds the model and nothing else; a field read here would be a fact
         // about the representation, which no caller can see.
+        // R34.5. A shared object's `[Spec]` member is a function of its raw record.
+        if (receiverType is INamedTypeSymbol { TypeKind: TypeKind.Class } sharedOwner && known.IsSharedClass(sharedOwner) &&
+            symbol is not null && Declarations.Has(symbol, known.SpecAttribute))
+            return new IrObserve(loc, sharedOwner.Name, node.Name.Identifier.ValueText, Lower(node.Expression));
+
         if (receiverType is INamedTypeSymbol { TypeKind: TypeKind.Class } owner && known.HasModel(owner))
         {
             // R9.19. The *declaring* class, which at depth three need not be the receiver's
@@ -2917,7 +2922,7 @@ public sealed partial class ExprLowerer(SemanticModel model, WellKnown known, Di
         // hands a derived reference to a wrapper expecting a base one. C# writes the same
         // bare `GetArea()` either way, so nothing in the source marks the difference.
         var receiver = method is { IsStatic: false, MethodKind: MethodKind.Ordinary } &&
-                       known.HasModel(method.ContainingType!)
+                       (known.HasModel(method.ContainingType!) || known.IsSharedClass(method.ContainingType!))
             ? node.Expression is MemberAccessExpressionSyntax m && m.Expression is not ThisExpressionSyntax
                 ? Lower(m.Expression)
                 // R20.11. Inside `a?.M()`, the receiver is the value `a` was tested to be.

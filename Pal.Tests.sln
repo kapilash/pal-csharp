@@ -116,6 +116,8 @@ Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "runtime_comparison", "test/
 EndProject
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "shape_hierarchy", "test/shape_hierarchy/shape_hierarchy.csproj", "{82DA1D13-D344-E4A4-FDBC-B7288B7BB2B8}"
 EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "shared_class", "test/shared_class/shared_class.csproj", "{3A70D2E2-5AFD-BC93-429C-152E104DD8BF}"
+EndProject
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "sortedset", "test/sortedset/sortedset.csproj", "{02E92EA1-6366-EC17-6499-EAE9D8E973C5}"
 EndProject
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "spec_bitwise", "test/spec_bitwise/spec_bitwise.csproj", "{1DF27C0C-6454-9A78-D236-13C5A0E387B7}"
@@ -384,6 +386,10 @@ Global
 		{82DA1D13-D344-E4A4-FDBC-B7288B7BB2B8}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{82DA1D13-D344-E4A4-FDBC-B7288B7BB2B8}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{82DA1D13-D344-E4A4-FDBC-B7288B7BB2B8}.Release|Any CPU.Build.0 = Release|Any CPU
+		{3A70D2E2-5AFD-BC93-429C-152E104DD8BF}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{3A70D2E2-5AFD-BC93-429C-152E104DD8BF}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{3A70D2E2-5AFD-BC93-429C-152E104DD8BF}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{3A70D2E2-5AFD-BC93-429C-152E104DD8BF}.Release|Any CPU.Build.0 = Release|Any CPU
 		{02E92EA1-6366-EC17-6499-EAE9D8E973C5}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{02E92EA1-6366-EC17-6499-EAE9D8E973C5}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{02E92EA1-6366-EC17-6499-EAE9D8E973C5}.Release|Any CPU.ActiveCfg = Release|Any CPU

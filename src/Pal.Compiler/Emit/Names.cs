@@ -91,6 +91,20 @@ public static class Names
     public static string ClassModule(string name) => "Class_" + name;
     public static string ClassType(string name) => "class_" + name;
     public static string ClassRaw(string name) => "class_" + name + "__raw";
+
+    // R34.4–R34.6. A shared class's records and predicates.
+    public static string ClassGuarded(string name) => "class_" + name + "__guarded";
+    public static string ClassFrozen(string name) => "class_" + name + "__frozen";
+    public static string ClassFrozenOf(string name) => "class_" + name + "__frozen_of";
+    public static string ClassLocked(string name) => "class_" + name + "__locked";
+    public static string ClassShared(string name) => "class_" + name + "__shared";
+    public static string ClassSharedDup(string name) => "class_" + name + "__dup";
+    /// <summary>R34.4. The guarded cell's field: `'` is legal in F* and not in C#, so no field collides.</summary>
+    public const string SharedCell = "fld_'cell";
+    /// <summary>The cell's field as <see cref="ClassProjection"/> takes it (it adds the `fld_` prefix).</summary>
+    public const string SharedCellName = "'cell";
+    public static string FrozenField(string field) => "frz_" + field;
+    public const string FrozenCell = "frz_'cell";
     public static string ClassInv(string name) => "class_" + name + "__inv";
 
     /// <summary>R27.13. The invariant of an owner of regions, its heaps named rather than hidden.</summary>

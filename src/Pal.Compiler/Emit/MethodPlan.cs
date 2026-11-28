@@ -331,6 +331,23 @@ public sealed class MethodPlan
                 // of `R.pts_to`, which is why the two read alike.
                 // R27.23. A `ref` region pointer is a cell like any `ref` (R27.3: the
                 // pointer is a value, and what it owns is the region's business).
+                // R34.6. A shared object is held through its handle, at its raw record, which
+                // never changes: the same binder stands for the pre- and the post-state.
+                case IrClassType sharedClass when PulseEmitter.IsShared(sharedClass) && p.Mode is ParamMode.Value:
+                {
+                    var rawType = $"{Names.ClassModule(sharedClass.Name)}.{Names.ClassRaw(sharedClass.Name)}";
+                    var preRaw = "pre_" + p.Name;
+                    binders.Add($"({name}: {Types.Render(p.Type)})");
+                    ghostBinders.Add($"(#{preRaw}: erased {rawType})");
+                    var handle = $"{Names.ClassModule(sharedClass.Name)}.{Names.ClassShared(sharedClass.Name)} {name} {preRaw}";
+                    preResources.Add(handle);
+                    postResources.Add(handle);
+                    var rawTerm = new Term($"(reveal {preRaw})", TermKind.Other, p.Type);
+                    pre.Bind(p.Name, rawTerm);
+                    post.Bind(p.Name, rawTerm);
+                    slots[p.Name] = new Slot(p.Name, p.Type, SlotKind.Shared, name) { Index = preRaw };
+                    break;
+                }
                 case IrClassType klass when !(p.Plain && p.Mode is ParamMode.Ref or ParamMode.Out):
                 {
                     // R12.1. A `[Plain]` reference is passed and nothing is owned through
@@ -676,7 +693,15 @@ public sealed class MethodPlan
         var raisesResources = postResources.ToImmutable();
         var raisesExistentials = postExistentials.ToImmutable();
 
-        if (method.ReturnType is IrClassType { Plain: false } built)
+        // R34.8. A constructor of a shared class, or a method returning a shared object,
+        // hands back the handle at the raw record it built, which `@this`/`Result` denotes.
+        if (method.ReturnType is IrClassType sharedBuilt && PulseEmitter.IsShared(sharedBuilt))
+        {
+            postResources.Add($"{Names.ClassModule(sharedBuilt.Name)}.{Names.ClassShared(sharedBuilt.Name)} {Names.Result} {resultModel}");
+            postExistentials.Add(resultModel);
+            if (method.IsConstructor) post.Bind(Names.This, new Term(resultModel, TermKind.Other, sharedBuilt));
+        }
+        else if (method.ReturnType is IrClassType { Plain: false } built)
         {
             // R10.2. A method may return `C?`, and then what it owns is the nullable
             // invariant at full permission — the same conjunct R10.3a derives the non-null

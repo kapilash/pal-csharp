@@ -2854,7 +2854,7 @@ public static partial class FrontendPass
                         MethodKind: MethodKind.Ordinary or MethodKind.PropertyGet or MethodKind.PropertySet
                                     or MethodKind.ExplicitInterfaceImplementation,
                         ContainingType: { } self } &&
-            (known.HasModel(self) || known.IsRegionClass(self)))
+            (known.HasModel(self) || known.IsRegionClass(self) || known.IsSharedClass(self)))
         {
             // R15.3. The receiver of a method of `Node<T>` is a `Node<T>`, not a `Node`.
             // R27.16. A region object's receiver is a non-null reference into the region.
@@ -2893,7 +2893,7 @@ public static partial class FrontendPass
                 .Where(f => !f.IsStatic && !f.IsConst)
                 .Select(f => f.AssociatedSymbol?.Name ?? f.Name)
                 .ToImmutableHashSet()
-            : !known.HasModel(holder)
+            : !known.HasModel(holder) && !known.IsSharedClass(holder)
             ? ImmutableHashSet<string>.Empty
             // R9.21b. A body inherits the representation of every open base, so a field
             // the class did not declare is still one of its own to read.

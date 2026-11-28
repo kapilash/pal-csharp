@@ -529,8 +529,64 @@ public sealed class CodeEmitter(
         Construct(method, built, allocated);
     }
 
+    /// <summary>
+    /// R34.8. Construction is publication: the body writes the fields, then the guarded cell
+    /// is allocated, the lock is created holding the invariant over the frozen record, and
+    /// the object is allocated around it. `test/pulse_facts/SharedFacts.fst` is the image.
+    /// </summary>
+    private void ConstructShared(IrMethod method, IrClass decl, IrClassType built)
+    {
+        var values = new Dictionary<string, string>();
+        var statements = method.Body is IrBlock b ? b.Statements : [method.Body!];
+        foreach (var stmt in statements)
+        {
+            if (stmt is IrAssign { Target: IrField { Receiver: IrVar { Name: Names.This } } f } a)
+            {
+                values[f.Field] = a.Value is IrNewLock ? "" : Atom(Expr(a.Value));
+                continue;
+            }
+            if (stmt is IrBlock { Statements.IsEmpty: true }) continue;
+            diagnostics.Unsupported(stmt.Loc, "A shared class's constructor statement that is not a field initialisation",
+                "Each statement writes one field of the object being built (doc/translation.md R34.8).");
+            return;
+        }
+        var module = Names.ClassModule(built.Name);
+        string P(string field) => $"{module}.{Names.Field(field)}";
+        string Value(IrFieldDecl f) => values.TryGetValue(f.Name, out var v) && v != "" ? v : Default(f.Type);
+        var guarded = decl.Fields.Where(f => f.GuardedBy is not null).ToList();
+        var frozen = decl.Fields.Where(f => f.GuardedBy is null && f.Type is not IrLockType).ToList();
+        var lockField = decl.Fields.First(f => f.Type is IrLockType);
+
+        var init = $"({{ {string.Join("; ", guarded.Select(f => $"{P(f.Name)} = {Value(f)}"))} }} <: {module}.{Names.ClassGuarded(built.Name)})";
+        var cell = Fresh();
+        Line($"let {cell} = B.alloc {init};");
+        var frz = Fresh();
+        var frozenFields = new[] { $"{module}.{Names.FrozenCell} = {cell}" }
+            .Concat(frozen.Select(f => $"{module}.{Names.FrozenField(f.Name)} = {Value(f)}"));
+        Line($"let {frz} : {module}.{Names.ClassFrozen(built.Name)} = {{ {string.Join("; ", frozenFields)} }};");
+        Line($"rewrite (B.pts_to {cell} {init}) as (B.pts_to {frz}.{module}.{Names.FrozenCell} {init});");
+        var locked = $"{module}.{Names.ClassLocked(built.Name)}";
+        Line($"fold ({locked} {frz});");
+        var gate = Fresh();
+        Line($"let {gate} = L.new_lock ({locked} {frz});");
+        var raw = Fresh();
+        var rawFields = new[] { $"{P(lockField.Name)} = {gate}", $"{module}.{Names.SharedCell} = {cell}" }
+            .Concat(frozen.Select(f => $"{P(f.Name)} = {Value(f)}"));
+        Line($"let {raw} : {module}.{Names.ClassRaw(built.Name)} = {{ {string.Join("; ", rawFields)} }};");
+        Line($"rewrite (L.lock_alive {gate} ({locked} {frz})) " +
+             $"as (L.lock_alive {raw}.{P(lockField.Name)} #1.0R ({locked} ({module}.{Names.ClassFrozenOf(built.Name)} {raw})));");
+        Line($"let {Names.Result} = B.alloc {raw};");
+        Line($"fold ({module}.{Names.ClassShared(built.Name)} {Names.Result} {raw});");
+        Line(Names.Result);
+    }
+
     private void Construct(IrMethod method, IrClassType built, IrClassType alloc)
     {
+        if (classes is not null && classes.TryGetValue(alloc.Name, out var sharedDecl) && sharedDecl.IsShared)
+        {
+            ConstructShared(method, sharedDecl, built);
+            return;
+        }
         if (classes is null || !classes.TryGetValue(alloc.Name, out var decl))
         {
             // The class is missing because the frontend refused it, and that refusal is the
@@ -2583,6 +2639,24 @@ public sealed class CodeEmitter(
                 Ghost(g, plan);
                 return;
 
+            // R34.7. `l.Wait()`: take the lock, then open its invariant, which is where the
+            // guarded fields become reachable.
+            case IrAcquire acq when SharedLock(acq.Lock) is { } wl:
+                Line($"unfold ({wl.Slot.Resource(wl.Slot.Index!)});");
+                Line($"L.acquire {wl.Gate};");
+                Line($"fold ({wl.Slot.Resource(wl.Slot.Index!)});");
+                Line($"unfold ({wl.Locked});");
+                return;
+
+            // R34.7. `l.Release()`: close the invariant (the obligation that makes the
+            // critical section correct), then give the lock back.
+            case IrRelease rel when SharedLock(rel.Lock) is { } rl:
+                Line($"fold ({rl.Locked});");
+                Line($"unfold ({rl.Slot.Resource(rl.Slot.Index!)});");
+                Line($"L.release {rl.Gate};");
+                Line($"fold ({rl.Slot.Resource(rl.Slot.Index!)});");
+                return;
+
             case IrExprStmt { Expr: IrCall { DoesNotReturn: true } dnr }:
                 // R22.11. The call raises or diverges, so what this method holds goes back
                 // first, exactly as at a `throw`; the callee's `ensures false` then makes
@@ -2966,6 +3040,19 @@ public sealed class CodeEmitter(
                 return;
             }
 
+            // R34.4. Writing a guarded field of a shared object: the guarded cell is rewritten.
+            case IrField { Receiver: IrVar gv } gfield when _slots.TryGetValue(gv.Name, out var gs) &&
+                                                         gs.Kind == SlotKind.Shared && gs.Type is IrClassType gk:
+            {
+                var rec = SharedRecord(gs);
+                var value = Expr(a.Value);
+                var cell = $"{rec}.{Names.ClassProjection(gk.Name, Names.SharedCellName)}";
+                var g = Fresh();
+                Line($"let {g} = B.op_Bang {cell};");
+                Line($"B.op_Colon_Equals {cell} ({{ {g} with {Names.ClassProjection(gk.Name, gfield.Field)} = {value} }});");
+                return;
+            }
+
             // R12.3. Writing a field of a `[Plain]` reference: the same write as R3.8,
             // reached by a different slot kind. This is the operation §10 could not offer
             // at all, because a derived predicate *owns* the field it folds over; here the
@@ -3291,6 +3378,43 @@ public sealed class CodeEmitter(
             texts[i] = $"{t}.{Names.ClassProjection(oc.Name, f.Field)}";
         }
         return texts;
+    }
+
+    /// <summary>
+    /// R34.4. The binder of a shared object's raw record, read once: its fields are immutable
+    /// (the guarded ones live in the cell), so one read serves the whole method.
+    /// </summary>
+    private string SharedRecord(Slot s)
+    {
+        if (s.Sub is { } read) return read;
+        var rec = "rec_" + Names.Local(s.Name);
+        Line($"unfold ({s.Resource(s.Index!)});");
+        Line($"let {rec} = B.op_Bang {s.Binder};");
+        Line($"fold ({s.Resource(s.Index!)});");
+        _slots[s.Name] = s with { Sub = rec };
+        return rec;
+    }
+
+    private IrFieldDecl? SharedField(IrClassType k, string field) =>
+        classes is not null && classes.TryGetValue(k.Name, out var d)
+            ? d.Fields.FirstOrDefault(f => f.Name == field)
+            : null;
+
+    /// <summary>R34.7. The lock a `Wait()`/`Release()` names: its slot, the lock term, the invariant.</summary>
+    private (Slot Slot, string Gate, string Locked)? SharedLock(IrExpr target)
+    {
+        if (target is not IrField { Receiver: IrVar v } f || !_slots.TryGetValue(v.Name, out var s) ||
+            s.Kind != SlotKind.Shared || s.Type is not IrClassType k)
+        {
+            diagnostics.Error("PALCS0741", target.Loc,
+                "`Wait()` and `Release()` are on the lock field of a shared object held in a parameter " +
+                "or `this` (doc/translation.md R34.7).");
+            return null;
+        }
+        var rec = SharedRecord(s);
+        var module = Names.ClassModule(k.Name);
+        return (_slots[v.Name], $"{rec}.{Names.ClassProjection(k.Name, f.Field)}",
+                $"{module}.{Names.ClassLocked(k.Name)} ({module}.{Names.ClassFrozenOf(k.Name)} {s.Index})");
     }
 
     /// <summary>
@@ -4928,6 +5052,22 @@ public sealed class CodeEmitter(
             // exception is a value, so nothing is owned and nothing is opened.
             case IrField { Receiver.Type: IrExnType { Name: { } en } } ef:
                 return $"({Names.Qualified(Names.ExnField(en, ef.Field))} {Expr(ef.Receiver)})";
+
+            // R34.4. A field of a shared object: a readonly one is a projection of the record
+            // read at entry; a guarded one is read from the guarded cell, which is reachable
+            // only inside a critical section (and fails in Pulse outside one, as it must).
+            case IrField { Receiver: IrVar sv } sf when _slots.TryGetValue(sv.Name, out var ss) &&
+                                                       ss.Kind == SlotKind.Shared && ss.Type is IrClassType sk:
+            {
+                var rec = SharedRecord(ss);
+                if (SharedField(sk, sf.Field) is { GuardedBy: not null })
+                {
+                    var g = Fresh();
+                    Line($"let {g} = B.op_Bang {rec}.{Names.ClassProjection(sk.Name, Names.SharedCellName)};");
+                    return $"{g}.{Names.ClassProjection(sk.Name, sf.Field)}";
+                }
+                return $"{rec}.{Names.ClassProjection(sk.Name, sf.Field)}";
+            }
 
             // R19.2. Building an exception is a pure function of its arguments.
             case IrNewException ne:

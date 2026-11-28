@@ -368,7 +368,7 @@ public static class Declarations
         known.AnnotatedOnly &&
         method is { IsStatic: false, MethodKind: MethodKind.Ordinary } &&
         method.ContainingType is { TypeKind: TypeKind.Class } owner &&
-        !known.HasModel(owner) && !known.IsRegionClass(owner);
+        !known.HasModel(owner) && !known.IsRegionClass(owner) && !known.IsSharedClass(owner);
 
     /// <summary>The R20.12 name a context field is bound to in a receiver-free method.</summary>
     public static string ContextName(ISymbol field) => "this__" + field.Name;

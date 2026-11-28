@@ -178,6 +178,9 @@ public sealed record Slot(string Name, IrType Type, SlotKind Kind, string Binder
     /// <summary>The resource conjunct owning this slot, given a value binder.</summary>
     public string Resource(string value) => Kind switch
     {
+        // R34.6. A shared reference holds the handle, at the raw record it was read at.
+        SlotKind.Shared when Type is IrClassType sk =>
+            $"{Names.ClassModule(sk.Name)}.{Names.ClassShared(sk.Name)} {Binder} {value}",
         SlotKind.Cell => $"R.pts_to {Binder} {value}",
         SlotKind.RefParam => $"R.pts_to {Binder} {Perm}{value}",
         // R35.1. A jagged array is owned through `J.full`, at its one ghost value.
@@ -214,6 +217,12 @@ public enum SlotKind
     RefParam,
     /// <summary>An array parameter.</summary>
     Array,
+    /// <summary>
+    /// R34.6. A reference to a shared object: the duplicable handle, never owned. The ghost
+    /// raw record it was read at is <see cref="Slot.Index"/>; once read, the record's binder
+    /// is <see cref="Slot.Sub"/>.
+    /// </summary>
+    Shared,
     /// <summary>R17.1. A span: a borrowed window, owned through <c>Slice.pts_to</c>.</summary>
     Span,
     /// <summary>
@@ -300,11 +309,46 @@ public sealed class PulseEmitter(DiagnosticBag diagnostics)
     private ILookup<string, IrMethod> _virtuals =
         Enumerable.Empty<IrMethod>().ToLookup(m => "", m => m);
 
+    /// <summary>R34.3. The shared classes of the program being emitted, by name.</summary>
+    public static ImmutableHashSet<string> SharedClasses { get; private set; } = [];
+
+    /// <summary>R34.3. Whether a reference type is a shared class's.</summary>
+    public static bool IsShared(IrType? t) => t is IrClassType k && SharedClasses.Contains(k.Name);
+
+    /// <summary>
+    /// R34.9. The methods that may block: those that `Wait()` or call one that does,
+    /// computed once on the whole program's call graph and read by every emission.
+    /// </summary>
+    public static ImmutableHashSet<string> Blocking { get; private set; } = [];
+
+    private static ImmutableHashSet<string> BlockingMethods(IrProgram program)
+    {
+        var methods = program.Declarations.OfType<IrMethod>().Where(m => m.Body is not null).ToList();
+        var blocking = new HashSet<string>();
+        bool changed;
+        do
+        {
+            changed = false;
+            foreach (var m in methods)
+            {
+                if (blocking.Contains(m.Name)) continue;
+                var stmts = Passes.Check.Statements(m.Body!).ToList();
+                if (stmts.Any(s => s is IrAcquire) ||
+                    stmts.SelectMany(Passes.Check.Expressions).SelectMany(Passes.Check.Subexpressions)
+                        .OfType<IrCall>().Any(c => blocking.Contains(c.Callee)))
+                    changed = blocking.Add(m.Name);
+            }
+        } while (changed);
+        return [.. blocking];
+    }
+
     public ImmutableArray<EmittedModule> Emit(IrProgram program)
     {
         var modules = ImmutableArray.CreateBuilder<EmittedModule>();
         _classes = program.Declarations.OfType<IrClass>()
             .GroupBy(c => c.Name).ToDictionary(g => g.Key, g => g.First());
+        SharedClasses = [.. _classes.Values.Where(c => c.IsShared).Select(c => c.Name)];
+        Blocking = BlockingMethods(program);
         // R9.19. Both spec emitters need the base chain, to compose R9.6's forgetting when
         // an observation is read off a model further down the hierarchy than it was
         // declared. There is one hierarchy per program, so it is computed once.
@@ -376,8 +420,7 @@ public sealed class PulseEmitter(DiagnosticBag diagnostics)
                 IrMethod m => EmitMethod(m),
                 IrStruct s => EmitStruct(s),
                 IrClass { IsAbstract: true } c => EmitAbstractClass(c),
-                // R34. A shared class's module is emitted by §34's rules (not yet).
-                IrClass { IsShared: true } => null,
+                IrClass { IsShared: true } sc => new EmittedModule(Names.ClassModule(sc.Name), EmitSharedClass(sc)),
                 IrClass c => EmitClass(c),
                 IrIncludePulse i => new EmittedModule(i.Module, i.Text),
                 _ => null,
@@ -458,6 +501,18 @@ public sealed class PulseEmitter(DiagnosticBag diagnostics)
                             new Provenance(
                                 Names.ClassPkgSlot(ab.Name, Names.Member(v.Name, v.DeclaringClass!)), v.Loc)),
                     ],
+                ],
+                IrClass { IsShared: true } sc =>
+                [
+                    new Provenance(Names.ClassRaw(sc.Name), decl.Loc),
+                    new Provenance(Names.ClassType(sc.Name), decl.Loc),
+                    new Provenance(Names.ClassGuarded(sc.Name), decl.Loc),
+                    new Provenance(Names.ClassFrozen(sc.Name), decl.Loc),
+                    new Provenance(Names.ClassFrozenOf(sc.Name), decl.Loc),
+                    new Provenance(Names.ClassLocked(sc.Name), decl.Loc),
+                    new Provenance(Names.ClassShared(sc.Name), decl.Loc),
+                    new Provenance(Names.ClassSharedDup(sc.Name), decl.Loc),
+                    .. sc.Observations.Select(o => new Provenance(Names.Observation(sc.Name, o.Name), o.Loc)),
                 ],
                 IrClass cl =>
                 [
@@ -1055,6 +1110,127 @@ public sealed class PulseEmitter(DiagnosticBag diagnostics)
     /// what a user's Pulse module needs in order to <em>state</em> ownership: a type to
     /// hold <c>B.pts_to</c> at, and field names to write equations over.</para>
     /// </summary>
+    /// <summary>
+    /// R34.4–R34.6. A shared class's module: the guarded record, the raw (immutable) record,
+    /// the frozen record and its projection, the lock invariant, the duplicable and sendable
+    /// handle, and the `[Spec]` members as functions of the raw record.
+    /// `test/pulse_facts/SharedFacts.fst` is its hand-executed image.
+    /// </summary>
+    private string EmitSharedClass(IrClass c)
+    {
+        var guarded = c.Fields.Where(f => f.GuardedBy is not null).ToImmutableArray();
+        var frozenFields = c.Fields.Where(f => f.GuardedBy is null && f.Type is not IrLockType).ToImmutableArray();
+        var lockField = c.Fields.First(f => f.Type is IrLockType);
+        string Local(string t) => t.Replace(Names.ClassModule(c.Name) + ".", "");
+
+        foreach (var f in guarded.Where(f => f.Type is IrArrayType or IrClassType))
+            diagnostics.Error("PALCS0001", f.Loc,
+                $"The guarded field `{c.Name}.{f.Name}` owns a resource; a guarded field of array or " +
+                "class type is not supported yet (doc/translation.md §34, Not yet).");
+
+        var sb = new StringBuilder();
+        sb.AppendLine($"module {Names.ClassModule(c.Name)}");
+        sb.AppendLine("#lang-pulse");
+        sb.AppendLine();
+        sb.AppendLine(Preamble.Opens);
+        sb.AppendLine();
+        sb.AppendLine(Preamble.Modules);
+        sb.AppendLine();
+
+        var guardedType = Names.ClassGuarded(c.Name);
+        var raw = Names.ClassRaw(c.Name);
+        var frozen = Names.ClassFrozen(c.Name);
+        sb.AppendLine($"noeq type {guardedType} = {{");
+        foreach (var f in guarded)
+            sb.AppendLine($"  {Names.Field(f.Name)}: {Local(Types.Render(f.Type))};");
+        sb.AppendLine("}");
+        sb.AppendLine();
+        sb.AppendLine($"noeq type {raw} = {{");
+        sb.AppendLine($"  {Names.Field(lockField.Name)}: L.lock;");
+        sb.AppendLine($"  {Names.SharedCell}: B.box {guardedType};");
+        foreach (var f in frozenFields)
+            sb.AppendLine($"  {Names.Field(f.Name)}: {Local(Types.Render(f.Type))};");
+        sb.AppendLine("}");
+        sb.AppendLine();
+        sb.AppendLine($"let {Names.ClassType(c.Name)} = B.box {raw}");
+        sb.AppendLine();
+
+        // R34.4. The record without the lock, which the lock's invariant is about.
+        sb.AppendLine($"noeq type {frozen} = {{");
+        sb.AppendLine($"  {Names.FrozenCell}: B.box {guardedType};");
+        foreach (var f in frozenFields)
+            sb.AppendLine($"  {Names.FrozenField(f.Name)}: {Local(Types.Render(f.Type))};");
+        sb.AppendLine("}");
+        sb.AppendLine();
+        var frozenOf = string.Join("; ", new[] { $"{Names.FrozenCell} = r.{Names.SharedCell}" }
+            .Concat(frozenFields.Select(f => $"{Names.FrozenField(f.Name)} = r.{Names.Field(f.Name)}")));
+        sb.AppendLine($"let {Names.ClassFrozenOf(c.Name)} (r: {raw}) : {frozen} = {{ {frozenOf} }}");
+        sb.AppendLine();
+
+        // R34.5. The lock invariant: the guarded cell, and the [Invariant] clauses over the
+        // guarded fields (read from the cell) and the readonly ones (read from the frozen record).
+        var scope = new SpecScope { DefiningClass = c.Name };
+        foreach (var f in guarded)
+            scope.Bind(f.Name, new Term($"g.{Names.Field(f.Name)}", MethodPlan.KindOf(f.Type), f.Type));
+        foreach (var f in frozenFields)
+            scope.Bind(f.Name, new Term($"frz.{Names.FrozenField(f.Name)}", MethodPlan.KindOf(f.Type), f.Type));
+        var clauses = c.Invariants.Select(i => _spec.AsProp(_spec.Emit(i, scope))).ToList();
+        sb.AppendLine($"let {Names.ClassLocked(c.Name)} (frz: {frozen}) : slprop =");
+        sb.AppendLine($"  exists* (g: {guardedType}).");
+        sb.AppendLine($"    B.pts_to frz.{Names.FrozenCell} g **");
+        sb.AppendLine($"    pure ({SpecEmitter.Conjunction(clauses.DefaultIfEmpty("True").ToList())})");
+        sb.AppendLine();
+        sb.AppendLine($"instance is_send_{Names.ClassLocked(c.Name)} (frz: {frozen}) : is_send ({Names.ClassLocked(c.Name)} frz) =");
+        sb.AppendLine("  FStar.Tactics.Typeclasses.solve");
+        sb.AppendLine();
+
+        // R34.6. The handle: some share of the raw record and of the lock, the same in every copy.
+        var shared = Names.ClassShared(c.Name);
+        var gate = $"r.{Names.Field(lockField.Name)}";
+        sb.AppendLine($"let {shared} ([@@@mkey] this: {Names.ClassType(c.Name)}) (r: {raw}) : slprop =");
+        sb.AppendLine("  exists* (p: perm).");
+        sb.AppendLine("    B.pts_to this #p r **");
+        sb.AppendLine($"    L.lock_alive {gate} #p ({Names.ClassLocked(c.Name)} ({Names.ClassFrozenOf(c.Name)} r))");
+        sb.AppendLine();
+        sb.AppendLine("ghost");
+        sb.AppendLine($"fn {Names.ClassSharedDup(c.Name)} (this: {Names.ClassType(c.Name)}) (r: {raw}) ()");
+        sb.AppendLine($"  : duplicable_f ({shared} this r) =");
+        sb.AppendLine("{");
+        sb.AppendLine($"  unfold ({shared} this r);");
+        sb.AppendLine("  B.share this;");
+        sb.AppendLine($"  L.share {gate};");
+        sb.AppendLine($"  fold ({shared} this r);");
+        sb.AppendLine($"  fold ({shared} this r);");
+        sb.AppendLine("}");
+        sb.AppendLine();
+        sb.AppendLine($"instance duplicable_{shared} (this: {Names.ClassType(c.Name)}) (r: {raw})");
+        sb.AppendLine($"  : duplicable ({shared} this r) = {{ dup_f = {Names.ClassSharedDup(c.Name)} this r }}");
+        sb.AppendLine();
+        sb.AppendLine($"instance is_send_{shared} (this: {Names.ClassType(c.Name)}) (r: {raw})");
+        sb.AppendLine($"  : is_send ({shared} this r) =");
+        sb.AppendLine("  FStar.Tactics.Typeclasses.solve");
+        sb.AppendLine();
+
+        // R34.5. `[Spec]` members are functions of the raw record, which never changes.
+        var obsScope = new SpecScope { DefiningClass = c.Name };
+        foreach (var f in frozenFields)
+            obsScope.Bind(f.Name, new Term($"r.{Names.Field(f.Name)}", MethodPlan.KindOf(f.Type), f.Type));
+        foreach (var o in c.Observations)
+        {
+            var (ret, text) = o.ReturnType switch
+            {
+                IrPrim { Kind: PrimKind.Bool } => ("prop", _spec.AsProp(_spec.Emit(o.Body, obsScope))),
+                IrPrim { IsMachineInt: true } or IrPrim { Kind: PrimKind.SpecInt or PrimKind.SpecNat }
+                    => ("int", _spec.Math(o.Body, obsScope)),
+                _ => (Types.Render(o.ReturnType), _spec.Emit(o.Body, obsScope).Text),
+            };
+            sb.AppendLine($"let {Names.Observation(c.Name, o.Name)} (r: {raw}) : {ret} =");
+            sb.AppendLine($"  {text}");
+            sb.AppendLine();
+        }
+        return sb.ToString();
+    }
+
     private string EmitPlainClass(IrClass c)
     {
         var tb = TypeBinders.Of(c);
@@ -1993,6 +2169,8 @@ public sealed class PulseEmitter(DiagnosticBag diagnostics)
         var origins = ImmutableArray.CreateBuilder<LineOrigin>();
 
         origins.Add(new LineOrigin(Lines(sb) + 1, method.Loc));
+        // R34.9. A method that may block is `divergent`: its contract holds if it returns.
+        if (Blocking.Contains(method.Name)) sb.AppendLine("divergent");
         sb.Append(_recursiveMethod ? "fn rec " : "fn ").Append(Names.Function(method.Name));
         foreach (var b in plan.Binders) sb.Append(' ').Append(b);
         sb.AppendLine();
@@ -2356,6 +2534,8 @@ public static class Preamble
         module Opaque = Pulse.Lib.CSharp.Opaque
         module NA = Pulse.Lib.CSharp.NullableArray
         module J = Pulse.Lib.CSharp.Jagged
+        module L = Pulse.Lib.Conc.Lock
+        module CT = Pulse.Lib.Conc.Thread
         """;
 }
 

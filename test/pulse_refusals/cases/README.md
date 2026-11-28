@@ -72,6 +72,9 @@ a third of it.
 | `JaggedRowMaybeNull` | Reading through a row owes that the row is not null (R35.4). |
 | `JaggedTakeTwice` | One slot's row moves out once; a second move finds the slot empty (R35.7). |
 | `JaggedFieldHole` | An object that owns a jagged field fills every slot it emptied before it is given back: a free list that forgets to null the slot it handed out (R35.8). |
+| `SharedWriteUnlocked` | A guarded field of a shared object is written only between `Wait()` and `Release()` (R34.7). |
+| `SharedReleaseBroken` | `Release()` re-establishes the class's `[Invariant]` for the next thread (R34.7). |
+| `SharedReleaseUnheld` | `Release()` follows this thread's own `Wait()` (R34.7). |
 
 ## Objects and inheritance
 
