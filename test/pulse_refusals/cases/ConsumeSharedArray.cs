@@ -18,9 +18,9 @@ public sealed class ArrayKeeper
 
 public static class SharedArrayTransfer
 {
-    // MARKER
     public static ArrayKeeper Refused([Consumes, Frac("p")] int[] source)
     {
+        // MARKER
         return new ArrayKeeper(source);
     }
 }
