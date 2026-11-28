@@ -497,6 +497,15 @@ public static class Types
     /// token, or already bracketed by R15.3, is left as it stands so that every emission
     /// that was right before stays byte-identical.
     /// </summary>
+    /// <summary>
+    /// The ghost type of an array's contents: <c>Seq.seq T</c>, or for a jagged array its
+    /// rows, <c>J.model T</c> (R35.1). Every place that names an array's contents type asks here.
+    /// </summary>
+    public static string Contents(IrArrayType a) =>
+        a is { IsJagged: true, Element: IrArrayType row }
+            ? $"(J.model {Atom(row.Element)})"
+            : $"(Seq.seq {Atom(a.Element)})";
+
     public static string Atom(IrType type)
     {
         var text = Render(type);

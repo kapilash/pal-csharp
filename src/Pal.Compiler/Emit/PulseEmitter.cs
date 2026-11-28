@@ -180,6 +180,8 @@ public sealed record Slot(string Name, IrType Type, SlotKind Kind, string Binder
     {
         SlotKind.Cell => $"R.pts_to {Binder} {value}",
         SlotKind.RefParam => $"R.pts_to {Binder} {Perm}{value}",
+        // R35.1. A jagged array is owned through `J.full`, at its one ghost value.
+        SlotKind.Array when IrArrayType.Jagged(Type) => $"J.full {Binder} {Perm}{value}",
         SlotKind.Array => $"A.pts_to {Binder} {Perm}{value}",
         SlotKind.Span => $"S.pts_to {Binder} {Perm}{value}",
         // R27.23. An `[Open]` receiver is held as its record.
@@ -618,7 +620,7 @@ public sealed class PulseEmitter(DiagnosticBag diagnostics)
             switch (p.Type)
             {
                 case IrArrayType a:
-                    binders.Add($"({name}: Seq.seq {Types.Atom(a.Element)})");
+                    binders.Add($"({name}: {Types.Contents(a)})");
                     scope.Bind(p.Name, new Term(name, TermKind.Seq, p.Type));
                     break;
                 // R17.6. A span parameter of a [Spec] method is its contents, exactly
@@ -717,7 +719,7 @@ public sealed class PulseEmitter(DiagnosticBag diagnostics)
             var name = Names.Local(p.Name);
             var (rendered, kind) = p.Type switch
             {
-                IrArrayType a => ($"Seq.seq {Types.Atom(a.Element)}", TermKind.Seq),
+                IrArrayType a => (Types.Contents(a), TermKind.Seq),
                 IrSpanType a => ($"Seq.seq {Types.Atom(a.Element)}", TermKind.Seq),
                 IrSeqType s => ($"Seq.seq {Types.Atom(s.Element)}", TermKind.Seq),
                 IrGhostType g => (Types.Render(g.Inner), MethodPlan.KindOf(g.Inner)),
@@ -1595,7 +1597,7 @@ public sealed class PulseEmitter(DiagnosticBag diagnostics)
                       $"(#[T.exact (`1.0R)] p: perm) (m: {tb.App(Names.ClassModel(c.Name))}) : slprop =");
         var existentials = new List<string> { $"(r: {tb.App(Names.ClassRaw(c.Name))})" };
         existentials.AddRange(arrays.Select(f =>
-            $"({Names.Contents(f.Name)}: Seq.seq {Types.Atom(((IrArrayType)f.Type).Element)})"));
+            $"({Names.Contents(f.Name)}: {Types.Contents((IrArrayType)f.Type)})"));
         existentials.AddRange(objects.Select(f =>
             $"({Names.SubModel(f.Name)}: {SubModelType(f.Type)})"));
         existentials.AddRange(regions.Select(k =>
@@ -2070,7 +2072,7 @@ public sealed class PulseEmitter(DiagnosticBag diagnostics)
             if (p.IsGhost) continue;
             switch (p.Type)
             {
-                case IrArrayType a: ghosts.Add($"(pre_{p.Name}: erased (Seq.seq {Types.Atom(a.Element)}))"); break;
+                case IrArrayType a: ghosts.Add($"(pre_{p.Name}: erased {Types.Contents(a)})"); break;
                 case IrSpanType sp: ghosts.Add($"(pre_{p.Name}: erased (Seq.seq {Types.Atom(sp.Element)}))"); break;
                 case var t when p.Mode is ParamMode.Ref:
                     ghosts.Add($"(pre_{p.Name}: erased ({Types.Render(t)}))"); break;
@@ -2345,6 +2347,7 @@ public static class Preamble
         module Linq = Pulse.Lib.CSharp.Linq
         module Opaque = Pulse.Lib.CSharp.Opaque
         module NA = Pulse.Lib.CSharp.NullableArray
+        module J = Pulse.Lib.CSharp.Jagged
         """;
 }
 

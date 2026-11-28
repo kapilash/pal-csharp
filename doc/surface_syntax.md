@@ -367,6 +367,38 @@ that all look alike, and Pulse's matcher needs a unique candidate, so the next c
 refused. Three observers are reached by nesting — share, use both, gather, then share
 again — not by sharing twice.
 
+### Arrays of arrays
+
+A jagged array `T[][]` owns each of its rows, so a method that takes one may read and
+write any row it is given, and a contract talks about rows the way it talks about arrays:
+
+```csharp
+[Requires("0 <= i && i < a.Length && a[i] != null")]
+[Requires("0 <= j && j < a[i].Length")]
+[Ensures("a.Length == Old(a.Length)")]
+[Ensures("a[i].Length == Old(a[i].Length)")]
+[Ensures("a[i][j] == v")]
+public static void Poke(int[][] a, int i, int j, int v) { a[i][j] = v; }
+```
+
+Four things to know:
+
+* **`a[i] != null` is yours to establish.** Every slot of `new T[n][]` is null, whatever
+  `#nullable` says, so reading through a row needs a fact that it is not. Without one, the
+  proof fails at the read; a `NullReferenceException` is ruled out, never assumed away.
+* **`var b = a[i];` moves the row out** and leaves the slot empty until something is
+  written into it (`a[i] = null;`, `a[i] = other;`). A method must leave every slot filled
+  when it returns, so a row taken and never replaced fails to verify. This is what lets a
+  pool hand a buffer out: `var b = free[n - 1]; free[n - 1] = null; return b;`.
+* **`a[i] = b;` moves `b` in.** Afterwards `b` is the jagged array's, not yours: a later
+  `b[0] = 1` fails to verify. A parameter stored this way is kept by the method, so mark it
+  `[Consumes]`, as you would to store it in a field.
+* **State lengths before indices in a postcondition.** `a[i][j] == v` about the
+  post-state means something only once `a[i].Length` is known there.
+
+One level only: `T[][][]` and `T[,]` are refused (PALCS0750), and so is an initializer
+`new T[][] { … }` (PALCS0751). See [`translation.md`](translation.md) §35.
+
 ### Structs
 
 A `struct` is translated as an F\* record, and `[Refine]` puts a predicate on it:

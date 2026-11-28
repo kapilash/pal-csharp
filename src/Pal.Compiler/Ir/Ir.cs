@@ -74,6 +74,15 @@ public sealed record IrPrim(PrimKind Kind) : IrType
 public sealed record IrArrayType(IrType Element) : IrType
 {
     protected override string Describe() => $"{Element}[]";
+
+    /// <summary>
+    /// R35. <c>T[][]</c>: an array whose elements are arrays. The one place this is decided
+    /// (doc/translation.md §0 rule 3a); every pass asks here.
+    /// </summary>
+    public bool IsJagged => Element is IrArrayType;
+
+    /// <summary>R35. Whether a type is a jagged array, for a type that may not be an array at all.</summary>
+    public static bool Jagged(IrType? t) => t is IrArrayType { IsJagged: true };
 }
 
 /// <summary>The spec-only ghost sequence <c>Seq&lt;T&gt;</c>.</summary>

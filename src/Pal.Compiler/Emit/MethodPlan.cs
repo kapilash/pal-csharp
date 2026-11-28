@@ -245,7 +245,7 @@ public sealed class MethodPlan
                     var preValue = "pre_" + p.Name;
                     var postValue = "post_" + p.Name;
                     binders.Add($"({name}: array {Types.Atom(array.Element)})");
-                    ghostBinders.Add($"(#{preValue}: erased (Seq.seq {Types.Atom(array.Element)}))");
+                    ghostBinders.Add($"(#{preValue}: erased {Types.Contents(array)})");
 
                     // R4.9. `[Frac("p")]` introduces a permission variable and makes the
                     // parameter read-only: the contents cannot change, so the same binder
@@ -255,7 +255,9 @@ public sealed class MethodPlan
                     var perm = p.Fraction is null ? "" : $"#{p.Fraction} ";
                     if (p.Fraction is not null) ghostBinders.Add($"(#{p.Fraction}: perm)");
 
-                    preResources.Add($"A.pts_to {name} {perm}{preValue}");
+                    // R35.1. A jagged array is owned through `J.full`, at its rows.
+                    var pts = array.IsJagged ? "J.full" : "A.pts_to";
+                    preResources.Add($"{pts} {name} {perm}{preValue}");
                     var consumed = Consumed(method, p, methods);
                     if (consumed)
                     {
@@ -263,13 +265,13 @@ public sealed class MethodPlan
                     }
                     else if (p.Fraction is null)
                     {
-                        postResources.Add($"A.pts_to {name} {postValue}");
+                        postResources.Add($"{pts} {name} {postValue}");
                         postExistentials.Add(postValue);
                         post.Bind(p.Name, new Term(postValue, TermKind.Seq, p.Type));
                     }
                     else
                     {
-                        postResources.Add($"A.pts_to {name} {perm}{preValue}");
+                        postResources.Add($"{pts} {name} {perm}{preValue}");
                         post.Bind(p.Name, new Term($"(reveal {preValue})", TermKind.Seq, p.Type));
                     }
 
@@ -686,7 +688,10 @@ public sealed class MethodPlan
         }
         else if (returnsArray)
         {
-            postResources.Add($"A.pts_to {Names.Result} {resultModel}");
+            // R35.1. A jagged result is owned through `J.full`, at its rows.
+            postResources.Add(IrArrayType.Jagged(method.ReturnType)
+                ? $"J.full {Names.Result} {resultModel}"
+                : $"A.pts_to {Names.Result} {resultModel}");
             postExistentials.Add(resultModel);
         }
         else if (!resultOwned.IsDefaultOrEmpty && method.ReturnType is IrNamedType ownerStruct)

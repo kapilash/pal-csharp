@@ -612,6 +612,14 @@ public sealed partial class ExprLowerer(SemanticModel model, WellKnown known, Di
     /// </summary>
     private IrExpr LowerArrayCreation(ArrayCreationExpressionSyntax node, IrLoc loc)
     {
+        if (node.Initializer is not null && known.MapType(model.GetTypeInfo(node).Type) is IrArrayType { IsJagged: true })
+        {
+            diagnostics.Error("PALCS0751", loc,
+                "A jagged array initializer is not supported (doc/translation.md R35.6). " +
+                "Allocate with `new T[n][]` and assign each row, so that each slot write is a " +
+                "statement the translation can account for.");
+            return new IrLiteral(loc, null);
+        }
         if (node.Initializer is not null)
         {
             diagnostics.Unsupported(loc, "An array initializer",
@@ -620,8 +628,21 @@ public sealed partial class ExprLowerer(SemanticModel model, WellKnown known, Di
             return new IrLiteral(loc, null);
         }
 
-        if (known.MapType(model.GetTypeInfo(node).Type) is not IrArrayType array ||
-            node.Type.RankSpecifiers is not [{ Sizes: [var size] }])
+        if (model.GetTypeInfo(node).Type is IArrayTypeSymbol { ElementType: IArrayTypeSymbol { ElementType: IArrayTypeSymbol } })
+        {
+            diagnostics.Error("PALCS0750", loc,
+                "An array nested more than one level deep is not supported: only `T[][]` is " +
+                "(doc/translation.md §35).");
+            return new IrLiteral(loc, null);
+        }
+        // R35.6. `new T[n][]` writes two rank specifiers, the outer length and an omitted one.
+        ExpressionSyntax? size = node.Type.RankSpecifiers switch
+        {
+            [{ Sizes: [var s] }] => s,
+            [{ Sizes: [var s] }, { Sizes: [OmittedArraySizeExpressionSyntax] }] => s,
+            _ => null,
+        };
+        if (known.MapType(model.GetTypeInfo(node).Type) is not IrArrayType array || size is null)
         {
             return Unsupported(node, loc);
         }

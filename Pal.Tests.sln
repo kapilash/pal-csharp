@@ -70,6 +70,8 @@ Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "insertion_sort_sorted", "te
 EndProject
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "interval_class", "test/interval_class/interval_class.csproj", "{8CD2F0E4-E0E8-11BB-372B-19BF8F50CA3B}"
 EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "jagged_array", "test/jagged_array/jagged_array.csproj", "{17488565-44A3-AD34-0303-9F3BE3746C78}"
+EndProject
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "legacy_entity", "test/legacy_entity/legacy_entity.csproj", "{CE37C249-635D-AEB7-A1A1-A9FCE14BEE17}"
 EndProject
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "legacy_validation", "test/legacy_validation/legacy_validation.csproj", "{4BAEE4DC-56CD-F7B8-B685-195A29F4A651}"
@@ -288,6 +290,10 @@ Global
 		{8CD2F0E4-E0E8-11BB-372B-19BF8F50CA3B}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{8CD2F0E4-E0E8-11BB-372B-19BF8F50CA3B}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{8CD2F0E4-E0E8-11BB-372B-19BF8F50CA3B}.Release|Any CPU.Build.0 = Release|Any CPU
+		{17488565-44A3-AD34-0303-9F3BE3746C78}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{17488565-44A3-AD34-0303-9F3BE3746C78}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{17488565-44A3-AD34-0303-9F3BE3746C78}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{17488565-44A3-AD34-0303-9F3BE3746C78}.Release|Any CPU.Build.0 = Release|Any CPU
 		{CE37C249-635D-AEB7-A1A1-A9FCE14BEE17}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{CE37C249-635D-AEB7-A1A1-A9FCE14BEE17}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{CE37C249-635D-AEB7-A1A1-A9FCE14BEE17}.Release|Any CPU.ActiveCfg = Release|Any CPU

@@ -67,6 +67,10 @@ a third of it.
 | `WriteAfterShare` | A full-ownership call after sharing without gathering is refused at that call, not the preceding share. |
 | `WriteAfterSharedRead` | The same refusal after a discarded fractional read is located at the write, not the discarded read or a later statement. |
 | `BorrowNotReturned` | A span's borrow is given back before the parent is spoken about again. |
+| `JaggedHoleAtExit` | A row moved out of a jagged array's slot is put back before the method returns (R35.3). |
+| `JaggedUseAfterPut` | A row written into a slot belongs to the jagged array, not to the writer (R35.5). |
+| `JaggedRowMaybeNull` | Reading through a row owes that the row is not null (R35.4). |
+| `JaggedTakeTwice` | One slot's row moves out once; a second move finds the slot empty (R35.7). |
 
 ## Objects and inheritance
 

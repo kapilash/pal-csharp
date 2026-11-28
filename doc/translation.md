@@ -10833,14 +10833,20 @@ used by anything §34 accepts.
 
 ## 35. Arrays of arrays
 
-**Status: specified, not implemented.** The library, `Pulse.Lib.CSharp.Jagged`, is
-written and verified, and `test/pulse_facts/JaggedFacts.fst` is the hand-executed image
-of the rules below (F90–F92).
+**Status: implemented for parameters, results and locals** (R35.1–R35.7): the
+acceptance test is `test/jagged_array`, with its variant, four `test/pulse_refusals`
+cases (`Jagged*`) and two `test/diagnostics` cases. **Not yet:** jagged fields and
+`[GuardedBy]` jagged fields (R35.8), a loop with a jagged array live across it, and a row
+passed as a call argument. The library is `Pulse.Lib.CSharp.Jagged`, and
+`test/pulse_facts/JaggedFacts.fst` is the hand-executed image of the rules (F90–F92).
 
 A **jagged array** `T[][]` is an outer array whose elements are references, each `null`
 or an inner `T[]` (a **row**). It is what a buffer pool's free list is, and what any
 "array of buffers" is. Exactly one level is in scope: `T[][][]` and deeper, and
-rectangular arrays `T[,]`, are **PALCS0750**. The element type is anything an ordinary
+rectangular arrays `T[,]`, are **PALCS0750** wherever the type is written (a parameter,
+a result, a local, an allocation). A `List<T[]>` is not a jagged array: R20.4 reads a
+list as an array, but its elements are reached through the BCL, not as array slots, so a
+list of arrays is refused rather than given §35's rules. The element type is anything an ordinary
 array may hold (§14), so `byte[][]`, `int[][]` and `T[][]` are one rule.
 
 ### R35.1 Representation
@@ -10907,8 +10913,17 @@ appears in. A parameter's post-state is existential, `exists* m'. J.full a m' **
 as R4.1 has it for every owned array. That shape is required, not a matter of style
 (F91): Pulse finds `m'` because it is the whole argument.
 
-`J.close a` is emitted at every exit, loop head and fold, and before every call that
-takes the array. `close` is where a hole is caught: it requires every flag set, so
+`J.close a` is emitted **after every statement that fills a slot**: the end of a
+transient use (R35.4) and every slot write (R35.5). Between statements a jagged array is
+therefore `full` unless a moved-out row is pending, and a hole still pending at a
+boundary (an exit, a call that takes the array, a fold) fails there, in Pulse, because
+the boundary asks for `full` (`JaggedHoleAtExit`). The cost is that one array has at most
+one hole at a time, which the second item of *Not yet* records.
+
+Conjunct order matters here as everywhere (R3.9b): a postcondition that indexes a row of
+the post-state, `a[i][j] == v`, is well-typed only after one that bounds it,
+`a[i].Length == Old(a[i].Length)`, and `a.Length == Old(a.Length)` must precede anything
+that indexes a slot of the post-state. `close` is where a hole is caught: it requires every flag set, so
 `var b = a[i];` with no write back fails there (`leave_hole` in `JaggedFacts.fst`). This
 is R4.10's bracket, applied per jagged array rather than per object.
 
@@ -10935,8 +10950,9 @@ lowering and nowhere else (rule 3a):
   out by proof, not assumed away. `restore` records the row's new contents in `m`.
 * **A move out.** `a[i]` is the initializer or right-hand side of a local, a field or a
   `return`. The row moves with the reference: `J.read a i; J.take a i`, and the slot is a
-  hole until R35.5 fills it. The local now owns `NA.pts_to b …` and, under a non-null
-  fact, `A.pts_to b …`.
+  hole until R35.5 fills it. The local owns the row as a nullable array (R24.7's
+  `NullableArray` slot), so each use of it is bracketed by `NA.elim`/`NA.intro`, and
+  returning it as a `T[]` is an `NA.elim`, where `!= null` is owed.
 
 ### R35.5 Writing a slot
 
@@ -10955,7 +10971,9 @@ one operation. `write` then moves `⟦e⟧`'s resource into the slot:
 
 * an owned local or parameter: its `NA.pts_to` (an `A.pts_to` is wrapped by `NA.intro`).
   The local no longer owns the row, so a later `b[0] = 1` fails in Pulse
-  (`use_after_put`);
+  (`JaggedUseAfterPut`). A **parameter** stored into a slot is kept by the method, so it
+  is declared `[Consumes]`, exactly as one stored into a field is (R4.12b): its contract
+  then does not promise to hand it back;
 * `null`: a fresh null from `NA.alloc_null`, as R24.7 writes a null field;
 * `new T[n]`: the fresh array, wrapped by `NA.intro`;
 * another slot, `a[i] = a[j]`: a move out of `j` (R35.4) then this rule.

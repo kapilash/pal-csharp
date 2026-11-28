@@ -595,7 +595,7 @@ public sealed class StmtLowerer(
             var type = known.MapType(symbol?.Type);
             if (type is null)
             {
-                diagnostics.Unsupported(Locations.From(v), $"The local type `{declared.Type}`");
+                diagnostics.UnsupportedType(Locations.From(v), $"The local type `{declared.Type}`", symbol?.Type);
                 continue;
             }
             // R24.8. A `ref` local bound to an array element is that element: its index is

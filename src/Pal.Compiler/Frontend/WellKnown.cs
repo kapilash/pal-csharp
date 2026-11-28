@@ -615,13 +615,20 @@ public sealed class WellKnown
         {
             case null:
                 return null;
+            // R35. One level of nesting: `T[][]` is a jagged array; `T[][][]` and deeper have
+            // no rule (PALCS0750, reported where the type is written).
+            case IArrayTypeSymbol { Rank: 1, ElementType: IArrayTypeSymbol { ElementType: IArrayTypeSymbol } }:
+                return null;
             case IArrayTypeSymbol { Rank: 1 } array when MapType(array.ElementType) is { } e:
                 return new IrArrayType(e);
             // R20.4. `List<T>`, `IList<T>` and `IReadOnlyList<T>` are an array: an indexed
             // sequence with a length. Nothing that changes a list's size translates (each
             // is a call into the BCL, refused by R18.1), so the length is fixed for as long
             // as verified code holds the list, which is all an array is.
-            case INamedTypeSymbol named when IsListLike(named) && MapType(named.TypeArguments[0]) is { } le:
+            // A list of arrays is not a jagged array: §35's rules are about `T[][]`, whose
+            // slots are array elements, and a list's are calls into the BCL.
+            case INamedTypeSymbol named when IsListLike(named) && MapType(named.TypeArguments[0]) is { } le
+                                             and not IrArrayType:
                 return new IrArrayType(le);
             // R20.3. `T?` on a value type is `option T`.
             case INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable

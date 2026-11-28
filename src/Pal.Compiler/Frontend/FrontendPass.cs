@@ -2720,7 +2720,7 @@ public static partial class FrontendPass
             : known.MapType(ExactReturn(symbol, known) ?? symbol.ReturnType);
         if (returnType is null)
         {
-            diagnostics.Unsupported(loc, $"The return type `{symbol.ReturnType}`");
+            diagnostics.UnsupportedType(loc, $"The return type `{symbol.ReturnType}`", symbol.ReturnType);
             return null;
         }
 
@@ -3149,7 +3149,7 @@ public static partial class FrontendPass
             var type = known.MapType(declared);
             if (type is null)
             {
-                diagnostics.Unsupported(loc, $"The parameter type `{p.Type}`");
+                diagnostics.UnsupportedType(loc, $"The parameter type `{p.Type}`", p.Type);
                 continue;
             }
 

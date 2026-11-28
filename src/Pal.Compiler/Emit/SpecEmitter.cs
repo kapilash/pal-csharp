@@ -218,6 +218,11 @@ public sealed class SpecEmitter(DiagnosticBag diagnostics)
                         "scope, not its contents. Name the value in a loop invariant first.");
                     return new Term("()", TermKind.Other);
                 }
+                // R35.2. A row of a jagged array denotes its contents, so every reading of a
+                // flat array (`.Length`, `[j]`, `Pal.Contents`) applies to it unchanged.
+                if (IrArrayType.Jagged(el.Array.Type))
+                    return new Term(
+                        $"(snd (Seq.index {arr.Text} {Math(el.Index, scope)}))", TermKind.Seq, el.Type);
                 return new Term(
                     $"(Seq.index {arr.Text} {Math(el.Index, scope)})",
                     el.Type is null ? TermKind.Machine : MethodPlan.KindOf(el.Type), el.Type);
@@ -527,6 +532,16 @@ public sealed class SpecEmitter(DiagnosticBag diagnostics)
         // R24.7. An array compared with `null` is a question about the reference, which a
         // specification otherwise reads as its contents: the scope binds the reference
         // separately, under `ArrayRefKey`.
+        // R35.2. A row compared with `null` reads the row's reference, the other half of
+        // the pair the jagged array's model holds for it (F90: `is_null`, never `== null`).
+        if (b.Op is BinOp.Eq or BinOp.Ne &&
+            (b.Left is IrNull ? b.Right : b.Right is IrNull ? b.Left : null) is IrElement { Type: IrArrayType } row &&
+            IrArrayType.Jagged(row.Array.Type))
+        {
+            var rowRef = $"(fst (Seq.index {Emit(row.Array, scope).Text} {Math(row.Index, scope)}))";
+            return new Term(b.Op == BinOp.Eq ? $"(A.is_null {rowRef})" : $"(not (A.is_null {rowRef}))",
+                TermKind.Bool, IrPrim.Bool);
+        }
         if (b.Op is BinOp.Eq or BinOp.Ne &&
             (b.Left is IrNull ? b.Right : b.Right is IrNull ? b.Left : null) is { Type: IrArrayType } tested &&
             ArrayRef(tested, scope) is { } reference)

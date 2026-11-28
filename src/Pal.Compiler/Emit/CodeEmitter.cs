@@ -356,6 +356,11 @@ public sealed class CodeEmitter(
                 // let-bound so that the `fold` can be interposed between the read and the
                 // block's value.
                 var text = Inject(method.ReturnType, ret.Value!, Expr(ret.Value!));
+                // R35.4, R24.7. A local that owns its array as a nullable one (a row moved out
+                // of a jagged array, or a nullable field's array) is returned as an owned
+                // `T[]`, so the return is where `!= null` is owed.
+                if (method.ReturnType is IrArrayType && IsNullableArray(ret.Value!))
+                    Line($"NA.elim {text};");
                 if (!NeedsEpilogue) { Line(text); return; }
 
                 // A returned object must keep the binder the callee produced it under:
@@ -2729,8 +2734,24 @@ public sealed class CodeEmitter(
     private void LocalDeclaration(IrLocalDecl d)
     {
         var cell = Names.Local(d.Name);
-        var init = d.Init is null ? Default(d.Type) : Expr(d.Init);
-        var nullableArray = d.Type is IrArrayType && d.Init is not null && IsNullableArray(d.Init);
+        string init;
+        bool nullableArray;
+        if (d.Init is IrElement row && IrArrayType.Jagged(row.Array.Type))
+        {
+            // R35.4. `var b = a[i];` moves the row out with its reference: the slot is a
+            // hole until a write fills it, and `b` owns the row as a nullable array.
+            var rows = Expr(row.Array);
+            var index = Atom(Expr(row.Index));
+            init = Fresh();
+            Line($"let {init} = J.read {rows} {index};");
+            Line($"J.take {rows} (I32.v {index});");
+            nullableArray = true;
+        }
+        else
+        {
+            init = d.Init is null ? Default(d.Type) : Expr(d.Init);
+            nullableArray = d.Type is IrArrayType && d.Init is not null && IsNullableArray(d.Init);
+        }
         if (d.Immutable)
         {
             // A value that is already a read's binder is named by it: a second `let` would
@@ -2851,6 +2872,8 @@ public sealed class CodeEmitter(
     /// </summary>
     private string NewArray(IrNewArray na) => na switch
     {
+        // R35.6. `new T[n][]`: every slot null, every slot owning its (empty) row.
+        { Element: IrArrayType row } => $"J.alloc ({Types.Render(row.Element)}) {Expr(na.Length)}",
         // R23.4. `Array.Resize(ref a, n)`: a fresh array holding `a`'s first cells.
         { Source: { } src } => $"Pulse.Lib.CSharp.QueueStack.resize {Expr(src)} {Expr(na.Length)}",
         { Length: IrLiteral { Value: 0 or 0L } } => $"alloc_empty #({Types.Render(na.Element)}) ()",
@@ -2884,6 +2907,46 @@ public sealed class CodeEmitter(
             case IrElement { Array: IrVar av } when
                 _slots.TryGetValue(av.Name, out var arr) && ReadOnly(arr, a.Loc):
                 return;
+
+            // R35.4. `a[i][j] = v`: a transient use of row `i`.
+            case IrElement { Array: IrElement row } el when IrArrayType.Jagged(row.Array.Type):
+                WithRow(row, r =>
+                {
+                    var j = Expr(el.Index);
+                    var v = Expr(a.Value);
+                    Line($"write {r} {j} {v};");
+                    return null;
+                });
+                return;
+
+            // R35.5. `a[i] = e`: always `vacate` then `write`; `e`'s resource moves into the slot.
+            case IrElement el when IrArrayType.Jagged(el.Array.Type):
+            {
+                var rows = Expr(el.Array);
+                var index = Atom(Expr(el.Index));
+                string row;
+                if (a.Value is IrNull)
+                {
+                    row = Fresh();
+                    var rowType = (IrArrayType)((IrArrayType)el.Array.Type!).Element;
+                    Line($"let {row} = NA.alloc_null ({Types.Render(rowType.Element)}) ();");
+                }
+                else
+                {
+                    row = Atom(Expr(a.Value));
+                    if (!IsNullableArray(a.Value)) Line($"NA.intro {row};");
+                    if (a.Value is IrVar moved)
+                    {
+                        _objectLocals.RemoveAll(l => l.Name == moved.Name && l.Kind == SlotKind.Array);
+                        if (_slots.TryGetValue(moved.Name, out var ms) && ms.Kind == SlotKind.Array)
+                            _slots[moved.Name] = ms with { Kind = SlotKind.Value, Index = null };
+                    }
+                }
+                Line($"J.vacate {rows} (I32.v {index});");
+                Line($"J.write {rows} {index} {row};");
+                Line($"J.close {rows};");
+                return;
+            }
 
             case IrElement el:
             {
@@ -3222,6 +3285,26 @@ public sealed class CodeEmitter(
             texts[i] = $"{t}.{Names.ClassProjection(oc.Name, f.Field)}";
         }
         return texts;
+    }
+
+    /// <summary>
+    /// R35.4. A transient use of row <c>a[i]</c>: the slot lends the row for exactly the
+    /// operation, which receives the row's reference with <c>A.pts_to</c> on it, and gets
+    /// it back afterwards. <c>NA.elim</c> is where <c>a[i] != null</c> is owed.
+    /// </summary>
+    private string WithRow(IrElement row, Func<string, string?> op)
+    {
+        var rows = Expr(row.Array);
+        var index = Atom(Expr(row.Index));
+        var r = Fresh();
+        Line($"let {r} = J.read {rows} {index};");
+        Line($"J.take {rows} (I32.v {index});");
+        Line($"NA.elim {r};");
+        var result = op(r);
+        Line($"NA.intro {r};");
+        Line($"J.restore {rows} (I32.v {index});");
+        Line($"J.close {rows};");
+        return result ?? "()";
     }
 
     private void WithArrays(IEnumerable<(IrExpr Expr, string Text)> arrays, Action op)
@@ -4656,12 +4739,51 @@ public sealed class CodeEmitter(
             // R3.3/R17.3. `a.Length` and `s.Length`. One node, two libraries: a span's
             // length is `Slice.len`, which is pure and non-ghost exactly as an array's
             // header field is, so nothing but the qualifier differs.
+            // R35.4. `a[i].Length`: a transient use of the row.
+            case IrLength { Array: IrElement row } when IrArrayType.Jagged(row.Array.Type):
+                return WithRow(row, r =>
+                {
+                    var t = Fresh();
+                    Line($"let {t} = length_i32 {r};");
+                    return t;
+                });
+
+            // R35.1. `a.Length` of a jagged array is its outer array's.
+            case IrLength len when IrArrayType.Jagged(len.Array.Type):
+            {
+                var rows = Expr(len.Array);
+                var t = Fresh();
+                Line($"let {t} = J.length_i32 {rows};");
+                return t;
+            }
+
             case IrLength len:
             {
                 var array = Expr(len.Array);
                 var t = Fresh();
                 WithArrays([(len.Array, array)], () =>
                     Line($"let {t} = {(IsSpan(len.Array) ? "Span." : "")}length_i32 {array};"));
+                return t;
+            }
+
+            // R35.4. `a[i][j]`: a transient use of row `i`.
+            case IrElement { Array: IrElement row } el when IrArrayType.Jagged(row.Array.Type):
+                return WithRow(row, r =>
+                {
+                    var j = Expr(el.Index);
+                    var t = Fresh();
+                    Line($"let {t} = read {r} {j};");
+                    return t;
+                });
+
+            // R35.4. `a[i]` as a value: the reference only. Whether the row moves with it is
+            // decided where the value goes (a local, a slot), not here.
+            case IrElement el when IrArrayType.Jagged(el.Array.Type):
+            {
+                var rows = Expr(el.Array);
+                var index = Expr(el.Index);
+                var t = Fresh();
+                Line($"let {t} = J.read {rows} {index};");
                 return t;
             }
 

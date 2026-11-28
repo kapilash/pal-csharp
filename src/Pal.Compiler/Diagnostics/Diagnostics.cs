@@ -43,6 +43,22 @@ public sealed class DiagnosticBag
     /// The one diagnostic that says "this construct is outside the supported subset".
     /// Kept as a single helper so the message shape is uniform and greppable.
     /// </summary>
+    /// <summary>
+    /// A type written where pal-csharp has no translation for it. An array nested more than
+    /// one level deep has its own id (§35: only <c>T[][]</c> is in scope), so the refusal
+    /// names the rule rather than the gap.
+    /// </summary>
+    public void UnsupportedType(IrLoc loc, string construct, Microsoft.CodeAnalysis.ITypeSymbol? type)
+    {
+        if (type is Microsoft.CodeAnalysis.IArrayTypeSymbol
+            { ElementType: Microsoft.CodeAnalysis.IArrayTypeSymbol { ElementType: Microsoft.CodeAnalysis.IArrayTypeSymbol } })
+            Error("PALCS0750", loc,
+                $"{construct} nests arrays more than one level deep. Only `T[][]` is supported " +
+                "(doc/translation.md §35).");
+        else
+            Unsupported(loc, construct);
+    }
+
     public void Unsupported(IrLoc loc, string construct, string? hint = null) =>
         Error("PALCS0001", loc,
             hint is null
