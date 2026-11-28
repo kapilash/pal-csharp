@@ -189,6 +189,9 @@ with the master of nightly-2026-10-31, with Z3 5.3.0. That build's installed
 | F87 | **A `fn` with no `raises` clause must prove it raises nothing.** The default is `raises (fun _ -> pure False)`, so a handler's closing `raise ex` for the classes it does not handle is a proof obligation, discharged by the `try`'s `raises` saying the exception is one of those it handles. `raise e` has every type, so it may be a statement, a branch's value or a tail. A handler is entered with what the `raises` says and nothing else: the facts a callee's `raises` stated about the exception are gone, apart from those the `try`'s `raises` restates. | `test/pulse_facts/ExceptionFacts.fst` P3; `test/throw_catch/Throwing.cs:Classify`, which declares no `[Throws]`. |
 | F88 | **A raise with no expected type is `unit`.** In a branch of an `if` whose type comes only from a `let x : T =` annotation, `raise e` is typed `unit` with postcondition `pure False`; `raise e; let _ = elim_pure_explicit False; false_elim #(T) ()` is a `T`. | `test/record_cases/Shapes.cs:Next`, `ColorOf` (R21.7). |
 | F89 | **The join of an `if` whose branches differ in shape can lose the facts of one.** `if c { stmts; t } else { false }` kept nothing from the then-branch; let-binding the bare `false` in its branch restores the join. | `test/record_cases`, and dmn-feel's `RangeEqual` (R21.4). |
+| F90 | **`A.is_null` is not injective**: `is_null z` does not give `z == A.null`, because a null array is any value whose storage is null. A postcondition that names `A.null` as a slot's new value is unprovable after storing a fresh null (`NA.alloc_null`); one that says `A.is_null (Seq.index rs' i)` is proved. So a spec's `a[i] == null` is `A.is_null`, as R24.7 already has it. | `test/pulse_facts/JaggedFacts.fst:rent`; the `A.null` form was reproduced while writing it. Relied on by R35.2. |
+| F91 | **Pulse does not infer an existential witness that occurs only inside a `Seq.upd`**: `exists* z. J.full a (Seq.upd rs i z) … ** pure (A.is_null z)` fails with *Cannot check relation with uvars*, while `exists* rs'. J.full a rs' … ** pure (…)`, which matches the whole argument, is found. R4.1's shape (post-state contents existential, their properties in a `pure`) is therefore required, not stylistic, for a jagged parameter. | `test/pulse_facts/JaggedFacts.fst:rent`. Relied on by R35.3. |
+| F92 | **An iterated `**` over slots with a ghost ownership flag per slot** supports moving one row out (`take`), back (`restore`, `write`), and checking at a boundary that no slot is empty (`close`), all by recursion on the slot index with no axiom. A second `take` of one slot, a use of a row after writing it into a slot, and an empty slot at `close` each fail in Pulse at that operation. | `pulse/Pulse.Lib.CSharp.Jagged.fst`, verified; `test/pulse_facts/JaggedFacts.fst`, three positives and three `expect_failure` negatives, each confirmed alone. Relied on by §35. |
 
 F1 and F8 together **retire** the plan's original top risk: no `cont`-flag rotation and no
 auto-generated short-circuit invariants are needed. F2 introduces a new obligation
@@ -10822,3 +10825,169 @@ used by anything §34 accepts.
   would replace the first trusted bullet above with `Interlocked.CompareExchange` (the
   primitive Pulse itself trusts) and a park/unpark pair whose contract is `emp`.
 * Thread-local state as `on l (…)` (Pulse.Lib.Send), as in `Pony.Actor`'s `owned`.
+
+## 35. Arrays of arrays
+
+**Status: specified, not implemented.** The library, `Pulse.Lib.CSharp.Jagged`, is
+written and verified, and `test/pulse_facts/JaggedFacts.fst` is the hand-executed image
+of the rules below (F90–F92).
+
+A **jagged array** `T[][]` is an outer array whose elements are references, each `null`
+or an inner `T[]` (a **row**). It is what a buffer pool's free list is, and what any
+"array of buffers" is. Exactly one level is in scope: `T[][][]` and deeper, and
+rectangular arrays `T[,]`, are **PALCS0750**. The element type is anything an ordinary
+array may hold (§14), so `byte[][]`, `int[][]` and `T[][]` are one rule.
+
+### R35.1 Representation
+
+`T[][]` is `A.array (A.array ⟦T⟧)`. Its resource is
+
+```fstar
+J.pts_to a #p rs cs own =
+  A.pts_to a #p rs **                          (* the outer array owns its references   *)
+  pure (same_length rs cs own) **
+  ⊛ᵢ (if own[i] then NA.pts_to rs[i] #p cs[i] else emp)   (* slot i, if it owns its row *)
+```
+
+with `rs` the references, `cs` the rows' contents (a null row's are empty, as in R24.7),
+and `own` a ghost flag per slot. Each slot is R24.7's nullable array, so a null row owns
+nothing and needs no special case.
+
+**The flag is where the rows are.** C# lets a program hold a row in a local (`var b =
+a[i];`) and put another in its place (`a[i] = x;`). While `b` holds the row, the slot does
+not, and the flag records that. A slot with `own[i] == false` is a **hole**. At every
+boundary (a contract, a loop head, an object or lock invariant) the resource is
+`J.full a rs cs`, which is `J.pts_to` with every flag set: **holes exist only inside a
+method body**, between the statement that makes one and the statement that fills it.
+
+The C# nullability annotation of the element type is not read. `new T[n][]` fills every
+slot with `null` whatever `#nullable enable` says, so `T[][]` and `T[]?[]` have the same
+resource, and a row is non-null where the model says so (`!A.is_null rs[i]`), proved, as
+for every nullable array.
+
+### R35.2 Specification vocabulary
+
+A jagged array denotes `(rs, cs)` in a specification. The field or parameter name is
+read the same way as R3.10a reads an array's name, as its contents:
+
+| C# | F\* |
+|---|---|
+| `a.Length` | `Seq.length rs` |
+| `a[i] == null`, `a[i] != null` | `A.is_null (Seq.index rs i)`, its negation (F90) |
+| `a[i].Length` | `Seq.length (Seq.index cs i)` |
+| `a[i][j]` | `Seq.index (Seq.index cs i) j` |
+| `Pal.Contents(a[i])` | `Seq.index cs i` |
+| `a[i] == a[j]` (reference) | `Seq.index rs i == Seq.index rs j` |
+
+`Old(…)` of any of these reads the pre-state `(rs, cs)`. The well-formedness obligations
+are the ordinary ones for each `Seq.index`: `0 <= i < a.Length` for a slot, and
+`0 <= j < a[i].Length` for an element. In a `Pal.Forall` they come from the quantifier's
+range, as they do for a flat array.
+
+### R35.3 Boundaries
+
+A jagged parameter, field or guarded field contributes `J.full a rs cs` to the clause it
+appears in. A parameter's post-state is existential, `exists* rs' cs'. J.full a rs' cs' **
+pure (…)`, as R4.1 has it for every owned array. That shape is required, not a matter of
+style (F91): Pulse finds `rs'` because it is the whole argument.
+
+The body is bracketed by `J.open_full a` at entry and `J.close a` at every exit, loop
+head and fold. `close` is where a hole is caught: it requires every flag set, so
+`var b = a[i];` with no write back fails there (`leave_hole` in `JaggedFacts.fst`). This
+is R4.10's bracket, applied per jagged array rather than per object.
+
+### R35.4 Reading a slot
+
+`a[i]` lowers to `J.read a i`, which yields the reference and leaves the row where it is.
+What then happens to the row is decided by **where the expression `a[i]` stands**, in the
+lowering and nowhere else (rule 3a):
+
+* **A reference test.** `a[i] == null`, `a[i] != null`, `a[i] == x`, `ReferenceEquals`.
+  Only the reference is needed, so nothing moves.
+* **A transient use.** `a[i]` is the receiver of an element access (`a[i][j]`,
+  `a[i][j] = v`) or of `.Length`, or is the argument of a call whose parameter does not
+  consume its array (R4.1: an owned array parameter is returned to the caller). The row
+  is lent for exactly that expression:
+
+  ```fstar
+  let r = J.read a i; J.take a i; NA.elim r;      (* r != null is the obligation here *)
+  … the access …
+  NA.intro r; J.restore a i;
+  ```
+
+  `NA.elim` needs `!A.is_null rs[i]`, so a `NullReferenceException` on `a[i][j]` is ruled
+  out by proof, not assumed away. `restore` records the row's new contents in `cs`.
+* **A move out.** `a[i]` is the initializer or right-hand side of a local, a field or a
+  `return`. The row moves with the reference: `J.read a i; J.take a i`, and the slot is a
+  hole until R35.5 fills it. The local now owns `NA.pts_to b …` and, under a non-null
+  fact, `A.pts_to b …`.
+
+### R35.5 Writing a slot
+
+`a[i] = e;` is always
+
+```fstar
+J.vacate a i; J.write a i ⟦e⟧;
+```
+
+`vacate` empties the slot whatever it held. If the slot still owned its row, the row is
+forgotten (the C# overwrite makes it unreachable from the slot, and Pulse is affine,
+F15). If the row had been taken, the slot was already empty. The emitter cannot know
+which statically (`Return` writes into a slot holding a null row; `Rent` writes `null`
+into one it has just emptied), and it does not need to know, because the two cases are
+one operation. `write` then moves `⟦e⟧`'s resource into the slot:
+
+* an owned local or parameter: its `NA.pts_to` (an `A.pts_to` is wrapped by `NA.intro`).
+  The local no longer owns the row, so a later `b[0] = 1` fails in Pulse
+  (`use_after_put`);
+* `null`: a fresh null from `NA.alloc_null`, as R24.7 writes a null field;
+* `new T[n]`: the fresh array, wrapped by `NA.intro`;
+* another slot, `a[i] = a[j]`: a move out of `j` (R35.4) then this rule.
+
+A slot write needs the outer array at full permission, as any array write does.
+
+### R35.6 Allocation
+
+`new T[n][]` is `J.alloc ⟦T⟧ n`: every reference null, every row empty, every flag set.
+An array initializer (`new T[][] { x, y }`, `{ x, y }`) is **PALCS0751**. It would lower
+to an allocation followed by writes, which a later rule can add. `new T[n][m]` is not C#
+(CS0178).
+
+### R35.7 What is not a frontend check
+
+All of the following are found by Pulse, at the operation that is wrong, and none of them
+is predicted by a pass:
+
+* two moves out of one slot (`take_twice`): the second `take` needs a flag that the
+  first cleared;
+* a hole at a boundary (`leave_hole`): `close` needs every flag;
+* using a row after writing it into a slot (`use_after_put`): its `A.pts_to` moved into
+  the slot;
+* two slots holding one row (`a[0] = b; a[1] = b;`): the second write needs `b`'s
+  resource, which the first consumed.
+
+The last is an incompleteness, the array version of F16: C# allows rows to alias, and
+such a program is refused, never mis-proved. A transient access to a row that a local
+holds (`var b = a[i]; a[i][0] = 1;`) fails for the same reason: the slot is a hole.
+
+### R35.8 Fractions, fields and locks
+
+* **`[Frac("p")]` on a jagged parameter** gives `J.full a #p rs cs`: the outer array and
+  every row at `p`. Reads and transient reads work. Slot writes and row writes do not
+  (PALCS0305, as R4.9). A move out at `p` yields the row at `p`.
+* **A jagged field** contributes `J.full r.fld_f rs_f cs_f` to the object invariant, with
+  `rs_f` and `cs_f` existentials, by R3.10a with one more sequence. The field name denotes
+  `(rs_f, cs_f)` in `[Invariant]` clauses through R35.2.
+* **A `[GuardedBy]` jagged field** (R34.5) does the same inside the lock invariant. The
+  `fold` before `Release()` is a boundary, so a critical section that moves a row out
+  must fill the slot (with `null` or another row) before it releases the lock. That is
+  exactly what a pool's `Rent` does.
+
+### Not yet (§35)
+
+* Array initializers, and `T[][]` covariance (`object[] o = new string[1][]` is C#,
+  and is out of scope like every covariant array store).
+* Two holes at once in one array whose indices are not provably distinct: each `take`
+  needs its own flag, and the second needs `i ≠ j` to be known.
+* `Array.Copy`, `Array.Clear` and the other bulk operations of R22.25 at a jagged type.
+  `Array.Clear(a)` would be `vacate` on every slot, with the rows forgotten.
