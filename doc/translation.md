@@ -10694,6 +10694,31 @@ returns, provided the constructor does not let `this` escape. So:
 * In a shared class's constructor, `this` may be used only to read and write its own
   fields. Passing `this` anywhere, calling an instance method, and `Wait()` or `Release()`
   are **PALCS0746**.
+
+  The rule is an **allow-list of where `this` appears, not an analysis of where it flows.**
+  Every instance reference in the constructor's operation tree (Roslyn's
+  `IInstanceReferenceOperation`, which also represents the *implicit* receiver of `_f`,
+  `Bump()` and the method group `Bump`) must be the `Instance` of an
+  `IFieldReferenceOperation`, and must not occur inside a lambda, an anonymous method or
+  a local function. Anything else is refused at the reference itself, so aliasing never
+  needs tracking: in `var blah = this; new Thread(() => Worker(blah)).Start();` the
+  refusal is at `= this`, and what happens to `blah` afterwards is never asked. The forms
+  that carry no `this` token are refused by the same test: `Bump()`,
+  `new Thread(Bump)`, and `() => _count++`, whose closure captures `this`.
+
+  It is implemented in the lowering, not beside it (rule 3a). Before publication a shared
+  constructor has no slot for `this` as a value, because the handle does not exist yet,
+  and only the field-access lowering knows how to reach the frozen record and the guarded
+  cell. A use the allow-list missed would find nothing to lower to and stop there, rather
+  than being translated by a second analysis that disagreed with the first.
+
+  C# closes the remaining routes itself. A field initialiser cannot name `this` (CS0027),
+  nor can a `: base(…)` or `: this(…)` argument. A class's `this` cannot be passed by
+  `ref`. A constructor chained by `: this(…)` is a constructor of the same class, so the
+  rule applies to its body too. The one route that needs no source code at all, a
+  finalizer running on a half-built object after the constructor throws, is closed
+  because finalizers are already refused (PALCS0591). Reflection and `Unsafe` are outside
+  the language pal-csharp verifies.
 * At the `fold`, the `[Invariant]` must hold of the guarded fields as the constructor
   leaves them. This is the obligation R4.12 already has for an ordinary class.
 
