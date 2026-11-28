@@ -63,6 +63,7 @@ a third of it.
 | `AliasedObjects` | The same, for objects. |
 | `FracMutates` | A write needs full ownership, which `[Frac]` does not grant. |
 | `ConsumeSharedArray` | A constructor taking full array ownership cannot consume a fractional observation. |
+| `FracOwnerArrayWrite` | Lending one array fractionally does not make a method that lends an owned array to a full-ownership parameter callable on a fractional receiver. |
 | `BorrowNotReturned` | A span's borrow is given back before the parent is spoken about again. |
 
 ## Objects and inheritance
