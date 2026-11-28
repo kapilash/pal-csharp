@@ -192,6 +192,7 @@ with the master of nightly-2026-10-31, with Z3 5.3.0. That build's installed
 | F90 | **`A.is_null` is not injective**: `is_null z` does not give `z == A.null`, because a null array is any value whose storage is null. A postcondition that names `A.null` as a slot's new value is unprovable after storing a fresh null (`NA.alloc_null`); one that says `A.is_null (Seq.index rs' i)` is proved. So a spec's `a[i] == null` is `A.is_null`, as R24.7 already has it. | `test/pulse_facts/JaggedFacts.fst:rent`; the `A.null` form was reproduced while writing it. Relied on by R35.2. |
 | F91 | **Pulse does not infer an existential witness that occurs only inside a `Seq.upd`**: `exists* z. J.full a (Seq.upd rs i z) … ** pure (A.is_null z)` fails with *Cannot check relation with uvars*, while `exists* rs'. J.full a rs' … ** pure (…)`, which matches the whole argument, is found. R4.1's shape (post-state contents existential, their properties in a `pure`) is therefore required, not stylistic, for a jagged parameter. | `test/pulse_facts/JaggedFacts.fst:rent`. Relied on by R35.3. |
 | F92 | **An iterated `**` over slots with a ghost ownership flag per slot** supports moving one row out (`take`), back (`restore`, `write`), and checking at a boundary that no slot is empty (`close`), all by recursion on the slot index with no axiom. A second `take` of one slot, a use of a row after writing it into a slot, and an empty slot at `close` each fail in Pulse at that operation. | `pulse/Pulse.Lib.CSharp.Jagged.fst`, verified; `test/pulse_facts/JaggedFacts.fst`, three positives and three `expect_failure` negatives, each confirmed alone. Relied on by §35. |
+| F93 | **A shared class's image verifies as R34.4–R34.10 state it**, with one correction found by hand-executing them: the lock invariant is stated about the record *without* the lock (`class_C__frozen`), because `L.new_lock` spends the invariant before the record that holds the lock can exist. The handle `exists* p. B.pts_to this #p r ** L.lock_alive …` is duplicable by `B.share`/`L.share` and sendable by instance resolution alone, so two threads can each be given a copy and joined. A guarded field written without the lock, a release that breaks the invariant, and a release without the lock each fail at that operation. | `test/pulse_facts/SharedFacts.fst`: the constructor, `TryBump`, a two-thread client, and three `expect_failure` negatives, each confirmed alone. Relied on by §34. |
 
 F1 and F8 together **retire** the plan's original top risk: no `cont`-flag rotation and no
 auto-generated short-circuit invariants are needed. F2 introduces a new obligation
@@ -10456,8 +10457,10 @@ allocate) are the case.
 
 **Status: specified, not implemented.** This section precedes the emitter, per §0 rule 1.
 The Pulse library it targets exists and verifies: `Pulse.Lib.Conc.Lock` and
-`Pulse.Lib.Conc.Thread`, in the separate `pulse-conc` repository, with a client
-(`test/ConcClient.fst` there) that is the hand-executed image of the programs below.
+`Pulse.Lib.Conc.Thread`, vendored from `pulse-conc`. `test/pulse_facts/SharedFacts.fst`
+is the hand-executed image of R34.3–R34.10 for a class `Tally` (its constructor, a
+critical section, and a client that runs it on two threads and joins them), with three
+negatives that each fail at the intended step (F93).
 
 Scope: **threads, and locks whose re-entry deadlocks.** `async`/`await`, the thread pool,
 `Task`, and every re-entrant lock are out of scope, and the last of those is refused rather
@@ -10570,7 +10573,18 @@ noeq type class_C__guarded = { fld_g₁: T₁; … }                       (* th
 noeq type class_C__raw     = { fld_gate: L.lock; fld_cell: B.box class_C__guarded;
                                fld_r₁: R₁; … }                       (* the readonly fields  *)
 type class_C = B.box class_C__raw
+
+noeq type class_C__frozen  = { frz_cell: B.box class_C__guarded; frz_r₁: R₁; … }
+let class_C__frozen_of (r: class_C__raw) : class_C__frozen = { frz_cell = r.fld_cell; frz_r₁ = r.fld_r₁; … }
 ```
+
+**The frozen record is the raw record without the lock**, and it is what the lock
+invariant is stated about (R34.5). It cannot be the raw record itself: the lock is
+created *from* its invariant (`L.new_lock v` spends `v`), so an invariant that mentioned
+a record containing the lock would have to exist before the lock it is about. Hand-
+executing R34.8 found this; `class_C__frozen_of` is the projection that connects the two,
+and `frozen_of r` is equal to the record the constructor built the invariant from, by
+record equality.
 
 R3.7 puts all of a class's fields in one record behind one `Box`. That cannot work here,
 because a `Box` is all or nothing. A thread must read `fld_gate` *before* it holds the
@@ -10591,16 +10605,16 @@ The lock owns the guarded cell, the resources of the guarded fields, and the cla
 `[Invariant]` clauses:
 
 ```fstar
-let class_C__locked (r: class_C__raw) : slprop =
+let class_C__locked (f: class_C__frozen) : slprop =
   exists* (g: class_C__guarded) (contents_f: Seq.seq ⟦T⟧) … .
-    B.pts_to r.fld_cell g **
+    B.pts_to f.frz_cell g **
     <the resource of each guarded field, as R3.10a> **
     pure (<bounds> /\ <the [Invariant] clauses>)
 ```
 
 It is R3.10's invariant with the frozen record as a parameter instead of an existential.
 An `[Invariant]` clause may name guarded fields and `readonly` fields. The readonly
-fields are read from `r`, so `0 <= _count && _count <= _limit` relates the guarded state
+fields are read from `f`, so `0 <= _count && _count <= _limit` relates the guarded state
 to a constant of the object.
 
 **A shared class has no `[Model]`** (PALCS0745). A model is the value of an object that a
@@ -10616,7 +10630,7 @@ reads a guarded field is PALCS0523, as before, and for the same reason.
 
 ```fstar
 let class_C__shared ([@@@mkey] this: class_C) (r: class_C__raw) : slprop =
-  exists* (p: perm). B.pts_to this #p r ** L.lock_alive r.fld_gate #p (class_C__locked r)
+  exists* (p: perm). B.pts_to this #p r ** L.lock_alive r.fld_gate #p (class_C__locked (class_C__frozen_of r))
 ```
 
 Every occurrence of `C` as a parameter, a receiver, a result or a captured variable carries
@@ -10640,9 +10654,9 @@ It is not a proof step, and rule 3 does not apply to it.
 ### R34.7 `Wait()` and `Release()`: the critical section
 
 ```csharp
-_gate.Wait();                         L.acquire r.fld_gate; unfold (class_C__locked r);
+_gate.Wait();                         L.acquire r.fld_gate; unfold (class_C__locked (class_C__frozen_of r));
 …                                     …
-_gate.Release();                      fold (class_C__locked r); L.release r.fld_gate;
+_gate.Release();                      fold (class_C__locked (class_C__frozen_of r)); L.release r.fld_gate;
 ```
 
 The `unfold` and the `fold` are R4.10's bracket. For an ordinary class the bracket opens
@@ -10685,9 +10699,13 @@ the guarded fields written into a freshly allocated `fld_cell`. The lock is crea
 
 ```fstar
   (* … the constructor body, writing the guarded cell … *)
-  fold (class_C__locked r);
-  let gate = L.new_lock (class_C__locked r);
-  let this = B.alloc { fld_gate = gate; fld_cell = cell; … };
+  let f = { frz_cell = cell; frz_r₁ = …; … };
+  fold (class_C__locked f);
+  let gate = L.new_lock (class_C__locked f);
+  let r = { fld_gate = gate; fld_cell = cell; fld_r₁ = …; … };
+  rewrite (L.lock_alive gate (class_C__locked f))
+       as (L.lock_alive r.fld_gate (class_C__locked (class_C__frozen_of r)));
+  let this = B.alloc r;
   fold (class_C__shared this r);
   this
 ```
