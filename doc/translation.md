@@ -10845,59 +10845,70 @@ array may hold (§14), so `byte[][]`, `int[][]` and `T[][]` are one rule.
 
 ### R35.1 Representation
 
-`T[][]` is `A.array (A.array ⟦T⟧)`. Its resource is
+`T[][]` is `A.array (A.array ⟦T⟧)`. Its ghost value is one sequence of **rows**,
+`m: J.model ⟦T⟧ = Seq.seq (A.array ⟦T⟧ & Seq.seq ⟦T⟧)`, each a reference and its
+contents (a null row's are empty, as in R24.7). Its resource is
 
 ```fstar
-J.pts_to a #p rs cs own =
-  A.pts_to a #p rs **                          (* the outer array owns its references   *)
-  pure (same_length rs cs own) **
-  ⊛ᵢ (if own[i] then NA.pts_to rs[i] #p cs[i] else emp)   (* slot i, if it owns its row *)
+J.pts_to a #p m own =
+  A.pts_to a #p (J.refs m) **                   (* the outer array owns its references *)
+  pure (Seq.length own == Seq.length m) **
+  ⊛ᵢ (if own[i] then NA.pts_to (fst m[i]) #p (snd m[i]) else emp)   (* slot i, if it owns its row *)
 ```
 
-with `rs` the references, `cs` the rows' contents (a null row's are empty, as in R24.7),
-and `own` a ghost flag per slot. Each slot is R24.7's nullable array, so a null row owns
+with `own` a ghost flag per slot. Each slot is R24.7's nullable array, so a null row owns
 nothing and needs no special case.
+
+**One ghost value, as a flat array has one.** Everything that already threads an array's
+contents (a contract's pre- and post-state binders, `Old`, a loop invariant's
+existential, an object invariant's existential) threads `m` without change, and
+`a.Length` is `Seq.length m` as it is for any array. Two parallel sequences would have
+needed a second binder at every one of those places, and a length equation between them
+at every use.
 
 **The flag is where the rows are.** C# lets a program hold a row in a local (`var b =
 a[i];`) and put another in its place (`a[i] = x;`). While `b` holds the row, the slot does
 not, and the flag records that. A slot with `own[i] == false` is a **hole**. At every
 boundary (a contract, a loop head, an object or lock invariant) the resource is
-`J.full a rs cs`, which is `J.pts_to` with every flag set: **holes exist only inside a
+`J.full a m`, which is `J.pts_to` with every flag set (an `unfold` abbreviation, not
+a new predicate, so code entering from a boundary needs no conversion): **holes exist only inside a
 method body**, between the statement that makes one and the statement that fills it.
 
 The C# nullability annotation of the element type is not read. `new T[n][]` fills every
 slot with `null` whatever `#nullable enable` says, so `T[][]` and `T[]?[]` have the same
-resource, and a row is non-null where the model says so (`!A.is_null rs[i]`), proved, as
-for every nullable array.
+resource, and a row is non-null where the model says so (`!A.is_null (fst m[i])`),
+proved, as for every nullable array.
 
 ### R35.2 Specification vocabulary
 
-A jagged array denotes `(rs, cs)` in a specification. The field or parameter name is
-read the same way as R3.10a reads an array's name, as its contents:
+A jagged array denotes `m` in a specification, as R3.10a reads an array's name as its
+contents. `a[i]` denotes **the row's contents**, `snd (Seq.index m i)`, so that every
+reading of a flat array applies to it unchanged; only a reference test reads the other
+half:
 
 | C# | F\* |
 |---|---|
-| `a.Length` | `Seq.length rs` |
-| `a[i] == null`, `a[i] != null` | `A.is_null (Seq.index rs i)`, its negation (F90) |
-| `a[i].Length` | `Seq.length (Seq.index cs i)` |
-| `a[i][j]` | `Seq.index (Seq.index cs i) j` |
-| `Pal.Contents(a[i])` | `Seq.index cs i` |
-| `a[i] == a[j]` (reference) | `Seq.index rs i == Seq.index rs j` |
+| `a.Length` | `Seq.length m` |
+| `a[i]`, `Pal.Contents(a[i])` | `snd (Seq.index m i)` |
+| `a[i].Length` | `Seq.length (snd (Seq.index m i))` |
+| `a[i][j]` | `Seq.index (snd (Seq.index m i)) j` |
+| `a[i] == null`, `a[i] != null` | `A.is_null (fst (Seq.index m i))`, its negation (F90) |
 
-`Old(…)` of any of these reads the pre-state `(rs, cs)`. The well-formedness obligations
+`Old(…)` of any of these reads the pre-state `m`. Reference equality between two rows is
+not in the vocabulary yet. The well-formedness obligations
 are the ordinary ones for each `Seq.index`: `0 <= i < a.Length` for a slot, and
 `0 <= j < a[i].Length` for an element. In a `Pal.Forall` they come from the quantifier's
 range, as they do for a flat array.
 
 ### R35.3 Boundaries
 
-A jagged parameter, field or guarded field contributes `J.full a rs cs` to the clause it
-appears in. A parameter's post-state is existential, `exists* rs' cs'. J.full a rs' cs' **
-pure (…)`, as R4.1 has it for every owned array. That shape is required, not a matter of
-style (F91): Pulse finds `rs'` because it is the whole argument.
+A jagged parameter, field or guarded field contributes `J.full a m` to the clause it
+appears in. A parameter's post-state is existential, `exists* m'. J.full a m' ** pure (…)`,
+as R4.1 has it for every owned array. That shape is required, not a matter of style
+(F91): Pulse finds `m'` because it is the whole argument.
 
-The body is bracketed by `J.open_full a` at entry and `J.close a` at every exit, loop
-head and fold. `close` is where a hole is caught: it requires every flag set, so
+`J.close a` is emitted at every exit, loop head and fold, and before every call that
+takes the array. `close` is where a hole is caught: it requires every flag set, so
 `var b = a[i];` with no write back fails there (`leave_hole` in `JaggedFacts.fst`). This
 is R4.10's bracket, applied per jagged array rather than per object.
 
@@ -10977,12 +10988,12 @@ holds (`var b = a[i]; a[i][0] = 1;`) fails for the same reason: the slot is a ho
 
 ### R35.8 Fractions, fields and locks
 
-* **`[Frac("p")]` on a jagged parameter** gives `J.full a #p rs cs`: the outer array and
+* **`[Frac("p")]` on a jagged parameter** gives `J.full a #p m`: the outer array and
   every row at `p`. Reads and transient reads work. Slot writes and row writes do not
   (PALCS0305, as R4.9). A move out at `p` yields the row at `p`.
-* **A jagged field** contributes `J.full r.fld_f rs_f cs_f` to the object invariant, with
-  `rs_f` and `cs_f` existentials, by R3.10a with one more sequence. The field name denotes
-  `(rs_f, cs_f)` in `[Invariant]` clauses through R35.2.
+* **A jagged field** contributes `J.full r.fld_f m_f` to the object invariant, with `m_f`
+  an existential, exactly as R3.10a has an array field's contents. The field name denotes
+  `m_f` in `[Invariant]` clauses through R35.2.
 * **A `[GuardedBy]` jagged field** (R34.5) does the same inside the lock invariant. The
   `fold` before `Release()` is a boundary, so a critical section that moves a row out
   must fill the slot (with `null` or another row) before it releases the lock. That is

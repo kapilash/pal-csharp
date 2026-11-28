@@ -17,27 +17,22 @@ module U8 = FStar.UInt8
 /// ```csharp
 /// static byte[] Rent(byte[][] free, int n) { var b = free[n - 1]; free[n - 1] = null; return b; }
 /// ```
-/// R35.3 (move out) then R35.4 (move in, of `null`). The slot is left *a* null
-/// reference, not `A.null` itself: `is_null` is not injective, which is why a spec's
-/// `a[i] == null` is `A.is_null` (R24.7). The post-state is existential with its
-/// properties in a `pure`, which is R4.1's shape; Pulse cannot infer a witness that
-/// sits inside a `Seq.upd`.
+/// R35.4 (move out) then R35.5 (a slot write, of `null`). The slot is left *a* null
+/// reference, not `A.null` itself: `is_null` is not injective (F90). The post-state is
+/// existential with its properties in a `pure`, which is R4.1's shape (F91).
 fn rent (a: A.array (A.array U8.t)) (n: I32.t)
-        (#rs: Ghost.erased (Seq.seq (A.array U8.t)) { 0 < I32.v n /\ I32.v n <= Seq.length rs })
-        (#cs: Ghost.erased (Seq.seq (Seq.seq U8.t)) { Seq.length cs == Seq.length rs })
-  requires J.full a rs cs
-  requires pure (not (A.is_null (Seq.index rs (I32.v n - 1))))
+        (#m: Ghost.erased (J.model U8.t) { 0 < I32.v n /\ I32.v n <= Seq.length m })
+  requires J.full a m
+  requires pure (not (A.is_null (fst (Seq.index m (I32.v n - 1)))))
   returns  b : A.array U8.t
-  ensures  exists* (rs': Seq.seq (A.array U8.t)) (cs': Seq.seq (Seq.seq U8.t)).
-             J.full a rs' cs' **
-             pure (Seq.length rs' == Seq.length rs /\ Seq.length cs' == Seq.length cs /\
-                   A.is_null (Seq.index rs' (I32.v n - 1)) /\
-                   Seq.index cs' (I32.v n - 1) == Seq.empty /\
-                   (forall (j: nat). j < Seq.length rs /\ j <> I32.v n - 1 ==>
-                      Seq.index rs' j == Seq.index rs j /\ Seq.index cs' j == Seq.index cs j))
-  ensures  A.pts_to b (Seq.index cs (I32.v n - 1))
+  ensures  exists* (m': J.model U8.t).
+             J.full a m' **
+             pure (Seq.length m' == Seq.length m /\
+                   A.is_null (fst (Seq.index m' (I32.v n - 1))) /\
+                   snd (Seq.index m' (I32.v n - 1)) == Seq.empty /\
+                   (forall (j: nat). j < Seq.length m /\ j <> I32.v n - 1 ==> Seq.index m' j == Seq.index m j))
+  ensures  A.pts_to b (snd (Seq.index m (I32.v n - 1)))
 {
-  J.open_full a;
   let i = I32.sub n 1l;
   let b = J.read a i;
   J.take a (I32.v i);
@@ -52,17 +47,15 @@ fn rent (a: A.array (A.array U8.t)) (n: I32.t)
 /// ```csharp
 /// static void Return(byte[][] free, int n, byte[] b) { free[n] = b; }
 /// ```
-/// R35.5: every slot write is `vacate` then `write`. Here the slot still owned its (null)
-/// row, so `vacate` forgets it; in `rent` it had been taken, and `vacate` does nothing.
+/// R35.5: every slot write is `vacate` then `write`. Here the slot still owned its row,
+/// so `vacate` forgets it; in `rent` it had been taken, and `vacate` does nothing.
 fn give_back (a: A.array (A.array U8.t)) (n: I32.t) (b: A.array U8.t)
              (#c: Ghost.erased (Seq.seq U8.t))
-             (#rs: Ghost.erased (Seq.seq (A.array U8.t)) { 0 <= I32.v n /\ I32.v n < Seq.length rs })
-             (#cs: Ghost.erased (Seq.seq (Seq.seq U8.t)) { Seq.length cs == Seq.length rs })
-  requires J.full a rs cs
+             (#m: Ghost.erased (J.model U8.t) { 0 <= I32.v n /\ I32.v n < Seq.length m })
+  requires J.full a m
   requires A.pts_to b c
-  ensures  J.full a (Seq.upd rs (I32.v n) b) (Seq.upd cs (I32.v n) c)
+  ensures  J.full a (Seq.upd m (I32.v n) (b, reveal c))
 {
-  J.open_full a;
   NA.intro b;
   J.vacate a (I32.v n);
   J.write a n b;
@@ -72,17 +65,16 @@ fn give_back (a: A.array (A.array U8.t)) (n: I32.t) (b: A.array U8.t)
 /// ```csharp
 /// static void Poke(byte[][] a, int i, int j, byte v) { a[i][j] = v; }
 /// ```
-/// R35.2: a transient access takes the row and restores it around the one statement.
+/// R35.4: a transient access takes the row and restores it around the one statement.
 fn poke (a: A.array (A.array U8.t)) (i j: I32.t) (v: U8.t)
-        (#rs: Ghost.erased (Seq.seq (A.array U8.t)) { 0 <= I32.v i /\ I32.v i < Seq.length rs })
-        (#cs: Ghost.erased (Seq.seq (Seq.seq U8.t))
-              { Seq.length cs == Seq.length rs /\
-                0 <= I32.v j /\ I32.v j < Seq.length (Seq.index cs (I32.v i)) })
-  requires J.full a rs cs
-  requires pure (not (A.is_null (Seq.index rs (I32.v i))))
-  ensures  J.full a rs (Seq.upd cs (I32.v i) (Seq.upd (Seq.index cs (I32.v i)) (I32.v j) v))
+        (#m: Ghost.erased (J.model U8.t)
+             { 0 <= I32.v i /\ I32.v i < Seq.length m /\
+               0 <= I32.v j /\ I32.v j < Seq.length (snd (Seq.index m (I32.v i))) })
+  requires J.full a m
+  requires pure (not (A.is_null (fst (Seq.index m (I32.v i)))))
+  ensures  J.full a (Seq.upd m (I32.v i) (fst (Seq.index m (I32.v i)),
+                                         Seq.upd (snd (Seq.index m (I32.v i))) (I32.v j) v))
 {
-  J.open_full a;
   let r = J.read a i;
   J.take a (I32.v i);
   NA.elim r;
@@ -93,18 +85,16 @@ fn poke (a: A.array (A.array U8.t)) (i j: I32.t) (v: U8.t)
 }
 
 /// Two moves out of one slot: the second `take` finds a hole.
-/// (Must fail at the second `J.take`, on `Seq.index own i`.)
+/// (Must fail at the second `J.take`, on the slot's flag.)
 [@@expect_failure]
 fn take_twice (a: A.array (A.array U8.t)) (i: I32.t)
-              (#rs: Ghost.erased (Seq.seq (A.array U8.t))) (#cs: Ghost.erased (Seq.seq (Seq.seq U8.t)))
-  requires J.full a rs cs
-  requires pure (Seq.length cs == Seq.length rs /\ 0 <= I32.v i /\ I32.v i < Seq.length rs)
+              (#m: Ghost.erased (J.model U8.t) { 0 <= I32.v i /\ I32.v i < Seq.length m })
+  requires J.full a m
   ensures  emp
 {
-  J.open_full a;
   J.take a (I32.v i);
   J.take a (I32.v i);
-  drop_ (J.pts_to a _ _ _);
+  drop_ (J.pts_to a _ _);
   drop_ (NA.pts_to _ _);
   drop_ (NA.pts_to _ _);
 }
@@ -117,13 +107,11 @@ fn take_twice (a: A.array (A.array U8.t)) (i: I32.t)
 [@@expect_failure]
 fn use_after_put (a: A.array (A.array U8.t)) (n: I32.t) (b: A.array U8.t)
                  (#c: Ghost.erased (Seq.seq U8.t) { Seq.length c > 0 })
-                 (#rs: Ghost.erased (Seq.seq (A.array U8.t)) { 0 <= I32.v n /\ I32.v n < Seq.length rs })
-                 (#cs: Ghost.erased (Seq.seq (Seq.seq U8.t)) { Seq.length cs == Seq.length rs })
-  requires J.full a rs cs
+                 (#m: Ghost.erased (J.model U8.t) { 0 <= I32.v n /\ I32.v n < Seq.length m })
+  requires J.full a m
   requires A.pts_to b c
-  ensures  J.full a (Seq.upd rs (I32.v n) b) (Seq.upd cs (I32.v n) c)
+  ensures  J.full a (Seq.upd m (I32.v n) (b, reveal c))
 {
-  J.open_full a;
   NA.intro b;
   J.vacate a (I32.v n);
   J.write a n b;
@@ -135,12 +123,10 @@ fn use_after_put (a: A.array (A.array U8.t)) (n: I32.t) (b: A.array U8.t)
 /// (Must fail at `J.close`, on the flags.)
 [@@expect_failure]
 fn leave_hole (a: A.array (A.array U8.t)) (i: I32.t)
-              (#rs: Ghost.erased (Seq.seq (A.array U8.t))) (#cs: Ghost.erased (Seq.seq (Seq.seq U8.t)))
-  requires J.full a rs cs
-  requires pure (Seq.length cs == Seq.length rs /\ 0 <= I32.v i /\ I32.v i < Seq.length rs)
-  ensures  J.full a rs cs
+              (#m: Ghost.erased (J.model U8.t) { 0 <= I32.v i /\ I32.v i < Seq.length m })
+  requires J.full a m
+  ensures  J.full a m
 {
-  J.open_full a;
   J.take a (I32.v i);
   drop_ (NA.pts_to _ _);
   J.close a;

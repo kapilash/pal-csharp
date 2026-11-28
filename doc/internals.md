@@ -231,7 +231,7 @@ exit status, which `set -o pipefail` in `test/verify.mk` preserves through the p
 |---|---|
 | `Array` | `arr_length`, `read`, `write`, `alloc`, and proved length operations over the length-carrying `Array.Base` representation |
 | `Span` | the borrowed window: `is_range_of`, and the borrow/restore operations |
-| `Jagged` | `T[][]`: the outer array, one nullable row per slot, and a ghost flag per slot for rows moved out (`take`, `restore`, `vacate`, `write`, `close`) |
+| `Jagged` | `T[][]`: one ghost sequence of rows (reference, contents), the outer array, one nullable row per slot, and a ghost flag per slot for rows moved out (`take`, `restore`, `vacate`, `write`, `close`) |
 | `Seq` | `FStar.Seq` / `FStar.Seq.Permutation` wrappers and the general lemmas about them |
 | `List`, `Tree` | the spec-level `SpecList<T>` and `SpecTree<T>` models |
 | `Arith` | C#'s `/` and `%` at spec level (`cdiv`, `crem`), and general facts about integer arithmetic — residues, and what makes a moving origin sound |
