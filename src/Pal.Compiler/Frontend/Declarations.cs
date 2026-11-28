@@ -108,7 +108,7 @@ public static class Declarations
                 method is { IsStatic: false, MethodKind: MethodKind.ExplicitInterfaceImplementation } &&
                 IsAnnotated(method, known))
                && method.ContainingType is { TypeKind: TypeKind.Class } owner
-               && known.HasModel(owner)
+               && (known.HasModel(owner) || known.IsSharedClass(owner))
             ? CalleeKind.Method
             : null;
     }

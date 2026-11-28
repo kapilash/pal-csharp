@@ -63,6 +63,8 @@ public sealed class StmtLowerer(
             ReturnStatementSyntax r => new IrReturn(loc,
                 r.Expression is null ? null : _code.ToDeclared(_code.Lower(r.Expression),
                     known.MapType(ReturnType(r)))),
+            // R34.2. `lock` is `Monitor`, which is re-entrant.
+            LockStatementSyntax => ReentrantLock(loc),
             BreakStatementSyntax => new IrBreak(loc),
             ContinueStatementSyntax => new IrContinue(loc),
             SwitchStatementSyntax s => LowerSwitch(s, loc),
@@ -1030,8 +1032,47 @@ public sealed class StmtLowerer(
         return true;
     }
 
+    /// <summary>R34.2. A re-entrant lock is refused, not approximated.</summary>
+    private IrStmt ReentrantLock(IrLoc loc)
+    {
+        diagnostics.Error("PALCS0740", loc,
+            "`lock` (`Monitor`) is re-entrant: a thread that already holds the lock is let in " +
+            "again, and the code it re-enters would be verified assuming an invariant its caller " +
+            "may have broken. Use a `readonly SemaphoreSlim` created with `new SemaphoreSlim(1, 1)`, " +
+            "with `Wait()` and `Release()`, whose re-entry blocks (doc/translation.md R34.2).");
+        return new IrBlock(loc, ImmutableArray<IrStmt>.Empty);
+    }
+
     private IrStmt LowerExpressionStatement(ExpressionStatementSyntax node, IrLoc loc)
     {
+        // R34.7. `l.Wait();` and `l.Release();` on a lock, in statement position.
+        if (node.Expression is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax ma, ArgumentList.Arguments.Count: 0 } lockCall &&
+            model.GetSymbolInfo(lockCall).Symbol is IMethodSymbol { Name: "Wait" or "Release", Parameters.Length: 0 } lockOp &&
+            WellKnown.IsSemaphoreSlim(lockOp.ContainingType))
+        {
+            var target = _code.Lower(ma.Expression);
+            return lockOp.Name == "Wait" ? new IrAcquire(loc, target) : new IrRelease(loc, target);
+        }
+        // R34.2. Every other statement-position call on a lock type: refused by name.
+        if (node.Expression is InvocationExpressionSyntax otherCall &&
+            model.GetSymbolInfo(otherCall).Symbol is IMethodSymbol { ContainingType: var callType } called)
+        {
+            if (WellKnown.IsReentrantLock(callType))
+            {
+                diagnostics.Error("PALCS0740", loc,
+                    $"`{callType!.Name}.{called.Name}` is a re-entrant lock's: a holder that re-enters it " +
+                    "is let in. Use a `readonly SemaphoreSlim` created with `new SemaphoreSlim(1, 1)` " +
+                    "(doc/translation.md R34.2).");
+                return new IrBlock(loc, ImmutableArray<IrStmt>.Empty);
+            }
+            if (WellKnown.IsSemaphoreSlim(callType))
+            {
+                diagnostics.Error("PALCS0741", loc,
+                    $"`SemaphoreSlim.{called.Name}` is used here in a form with no rule. A lock is used only " +
+                    "as the statements `l.Wait();` and `l.Release();` (doc/translation.md R34.2, R34.7).");
+                return new IrBlock(loc, ImmutableArray<IrStmt>.Empty);
+            }
+        }
         // R33.17. `a = _field;` re-reading a field alias: `a` already is the field.
         if (_resyncs.Contains(node)) return new IrBlock(loc, ImmutableArray<IrStmt>.Empty);
         // R33.18. A call of a method that does nothing.

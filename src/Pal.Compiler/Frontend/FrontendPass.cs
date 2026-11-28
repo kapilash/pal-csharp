@@ -948,6 +948,9 @@ public static partial class FrontendPass
         /// <summary>R12.1. <c>[Plain]</c>: representation only, no derived ownership.</summary>
         public bool IsPlain { get; init; }
 
+        /// <summary>R34.3. A shared class, and the name of its lock field.</summary>
+        public string? LockField { get; init; }
+
         /// <summary>R27.3. <c>[Region]</c>: a plain representation owned as one region.</summary>
         public bool IsRegion { get; init; }
         public bool IsCyclic { get; init; }
@@ -1124,6 +1127,15 @@ public static partial class FrontendPass
                     {
                         IsPlain = true,
                     });
+                    continue;
+                }
+
+                // R34.3. A class with a `[GuardedBy]` field is a shared class: its objects are
+                // used by several threads, so it has a lock instead of a model.
+                if (symbol.GetMembers().OfType<IFieldSymbol>().Any(f => Declarations.Has(f, known.GuardedByAttribute)))
+                {
+                    if (TryCollectShared(syntax, symbol, modelMembers, known, diagnostics) is { } shared)
+                        result.Add(shared);
                     continue;
                 }
 
@@ -1461,6 +1473,120 @@ public static partial class FrontendPass
         for (var m = method; m is not null; m = m.OverriddenMethod)
             if (m.ContainingType?.SpecialType == SpecialType.System_Object) return true;
         return false;
+    }
+
+    /// <summary>
+    /// R34.3. A shared class: <c>sealed</c>, with no base, exactly one <c>readonly</c> lock
+    /// field, at least one <c>[GuardedBy]</c> field naming it, every other instance field
+    /// <c>readonly</c>, and no <c>[Model]</c>. Its <c>[Spec]</c> members read the
+    /// <c>readonly</c> fields (R34.5).
+    /// </summary>
+    private static ClassCandidate? TryCollectShared(
+        ClassDeclarationSyntax syntax, INamedTypeSymbol symbol, ImmutableArray<ISymbol> modelMembers,
+        WellKnown known, DiagnosticBag diagnostics)
+    {
+        var ok = true;
+        IrLoc At(ISymbol s) => Locations.From(s.Locations.FirstOrDefault() ?? Location.None);
+        foreach (var model in modelMembers)
+        {
+            diagnostics.Error("PALCS0745", At(model),
+                $"`{symbol.Name}` is a shared class (it has a `[GuardedBy]` field), so it has no `[Model]`. " +
+                "Another thread may change a shared object between any two steps of this one, so it " +
+                "has no value a caller can track: a caller knows only the lock's invariant and the " +
+                "`readonly` fields, which `[Spec]` members may read (doc/translation.md R34.5).");
+            ok = false;
+        }
+        if (!symbol.IsSealed || symbol.BaseType?.SpecialType != SpecialType.System_Object)
+        {
+            diagnostics.Error("PALCS0743", Locations.From(syntax.Identifier),
+                $"`{symbol.Name}` is a shared class, which must be `sealed` with no base class " +
+                "(doc/translation.md R34.3).");
+            ok = false;
+        }
+        var instanceFields = symbol.GetMembers().OfType<IFieldSymbol>()
+            .Where(f => !f.IsStatic && !f.IsConst && f.AssociatedSymbol is null).ToList();
+        var locks = instanceFields.Where(f => WellKnown.IsSemaphoreSlim(f.Type)).ToList();
+        if (locks.Count != 1 || !locks[0].IsReadOnly)
+        {
+            diagnostics.Error("PALCS0743", Locations.From(syntax.Identifier),
+                $"`{symbol.Name}` is a shared class, so it has exactly one lock: a `readonly SemaphoreSlim` " +
+                $"field (it has {locks.Count}{(locks.Count == 1 ? ", not `readonly`" : "")}). A lock that " +
+                "could be replaced while a thread is inside it guards nothing (doc/translation.md R34.3).");
+            ok = false;
+        }
+        var lockName = locks.Count == 1 ? locks[0].Name : null;
+        // R34.2. The lock's initializer, read here because a class with no constructor of its
+        // own has none to lower it: it is exactly `new SemaphoreSlim(1, 1)`.
+        foreach (var l in locks)
+            foreach (var r in l.DeclaringSyntaxReferences)
+                if (r.GetSyntax() is VariableDeclaratorSyntax { Initializer.Value: var init } &&
+                    !(init is BaseObjectCreationExpressionSyntax
+                      {
+                          ArgumentList.Arguments: [{ Expression: LiteralExpressionSyntax { Token.Value: 1 }, NameColon: null },
+                                                   { Expression: LiteralExpressionSyntax { Token.Value: 1 }, NameColon: null }],
+                          Initializer: null,
+                      }))
+                {
+                    diagnostics.Error("PALCS0741", Locations.From(init),
+                        "A lock is created with exactly `new SemaphoreSlim(1, 1)`. A maximum count above one " +
+                        "lets several threads in at once, and an initial count of zero creates it held " +
+                        "(doc/translation.md R34.2).");
+                    ok = false;
+                }
+        foreach (var f in instanceFields)
+        {
+            if (WellKnown.IsSemaphoreSlim(f.Type)) continue;
+            var guard = f.GetAttributes().FirstOrDefault(a =>
+                SymbolEqualityComparer.Default.Equals(a.AttributeClass, known.GuardedByAttribute));
+            if (guard is not null)
+            {
+                if (Declarations.StringArgument(guard) is not { } named || named != lockName)
+                {
+                    diagnostics.Error("PALCS0744", At(f),
+                        $"`[GuardedBy]` on `{symbol.Name}.{f.Name}` must name the class's lock field" +
+                        (lockName is null ? "." : $", `{lockName}`.") + " (doc/translation.md R34.3)");
+                    ok = false;
+                }
+                continue;
+            }
+            if (!f.IsReadOnly)
+            {
+                diagnostics.Error("PALCS0742", At(f),
+                    $"`{symbol.Name}.{f.Name}` is mutable but neither `readonly` nor `[GuardedBy]`. The object is " +
+                    "shared, so no thread owns it, and the field is not behind the lock, so no critical " +
+                    "section does either: nothing owns it (doc/translation.md R34.3).");
+                ok = false;
+            }
+        }
+        foreach (var p in symbol.GetMembers().OfType<IPropertySymbol>().Where(p => !p.IsStatic && IsAuto(p) && p.SetMethod is not null))
+        {
+            diagnostics.Error("PALCS0742", At(p),
+                $"`{symbol.Name}.{p.Name}` is a mutable auto-property of a shared class. Declare a `readonly` " +
+                "or `[GuardedBy]` field instead (doc/translation.md R34.3).");
+            ok = false;
+        }
+        if (CollectPlainFields(symbol, known, diagnostics) is not { } fields) return null;
+
+        var observations = ImmutableArray.CreateBuilder<ObservationMember>();
+        foreach (var member in symbol.GetMembers())
+        {
+            if (!Declarations.Has(member, known.SpecAttribute) || Body(member) is not { } body ||
+                ReturnTypeOf(member) is not { } returnType) continue;
+            if (known.MapType(returnType) is not { } mapped)
+            {
+                diagnostics.Error("PALCS0500", At(member),
+                    $"`{symbol.Name}.{member.Name}` returns `{returnType}`, which has no translation.");
+                ok = false;
+                continue;
+            }
+            observations.Add(new ObservationMember(member, member.Name, mapped, body));
+        }
+        if (!ok) return null;
+        return new ClassCandidate(syntax, symbol, fields, symbol, IrPrim.SpecIntType, null,
+            observations.ToImmutable(), BuildClassUsings(syntax, symbol))
+        {
+            LockField = lockName,
+        };
     }
 
     private static bool TryCollectClass(
@@ -2001,8 +2127,40 @@ public static partial class FrontendPass
                 {
                     Type: IArrayTypeSymbol, NullableAnnotation: NullableAnnotation.Annotated,
                 },
+                GuardedBy = f.Symbol.GetAttributes().FirstOrDefault(a =>
+                        SymbolEqualityComparer.Default.Equals(a.AttributeClass, known.GuardedByAttribute))
+                    is { } guard ? Declarations.StringArgument(guard) : null,
+                IsReadOnly = f.Symbol is IFieldSymbol { IsReadOnly: true },
             })
             .ToImmutableArray();
+
+        // R34.5. A shared class has no model: its invariant is the lock's, over the guarded
+        // and the readonly fields, and its `[Spec]` members read the readonly fields.
+        if (c.LockField is { } lockField)
+        {
+            var sharedNames = c.Fields.Select(f => f.Name).ToImmutableHashSet();
+            var readOnly = fields.Where(f => f.IsReadOnly).Select(f => f.Name).ToImmutableHashSet();
+            var sharedInvariants = ImmutableArray.CreateBuilder<IrExpr>();
+            var texts = ClassInvariants(c).ToImmutableArray();
+            for (var i = 0; i < texts.Length; i++)
+                if (bound.TryGetValue($"{c.Symbol.Name}_invariant_{i}", out var spec))
+                    sharedInvariants.Add(new ExprLowerer(spec.Model, known, diagnostics, specPosition: true)
+                        .Lower(spec.Expression));
+            var sharedObservations = c.Observations
+                .Select(o => new IrObservation(
+                    Locations.From(o.Symbol.Locations.FirstOrDefault() ?? Location.None),
+                    o.Name, o.ReturnType,
+                    new ExprLowerer(In(classModel, o.Body), known, diagnostics, specPosition: true)
+                    { ClassMembers = readOnly }.Lower(o.Body)))
+                .ToImmutableArray();
+            return new IrClass(
+                Locations.From(c.Syntax.Identifier), c.Symbol.Name, fields,
+                ModelMember: "", ModelType: c.ModelType, ModelBody: null,
+                ModelRefinements: [], Invariants: sharedInvariants.ToImmutable(), Observations: sharedObservations)
+            {
+                LockField = lockField,
+            };
+        }
 
         // R12.1. Everything below this point derives something from the model — the
         // abstraction, the invariant, the observations, the recursion. A `[Plain]` class

@@ -376,6 +376,8 @@ public sealed class PulseEmitter(DiagnosticBag diagnostics)
                 IrMethod m => EmitMethod(m),
                 IrStruct s => EmitStruct(s),
                 IrClass { IsAbstract: true } c => EmitAbstractClass(c),
+                // R34. A shared class's module is emitted by §34's rules (not yet).
+                IrClass { IsShared: true } => null,
                 IrClass c => EmitClass(c),
                 IrIncludePulse i => new EmittedModule(i.Module, i.Text),
                 _ => null,

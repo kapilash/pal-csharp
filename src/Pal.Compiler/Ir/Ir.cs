@@ -85,6 +85,15 @@ public sealed record IrArrayType(IrType Element) : IrType
     public static bool Jagged(IrType? t) => t is IrArrayType { IsJagged: true };
 }
 
+/// <summary>
+/// R34.2. A lock: a field of type <c>System.Threading.SemaphoreSlim</c> created with
+/// <c>new SemaphoreSlim(1, 1)</c>. It is <c>Pulse.Lib.Conc.Lock.lock</c>.
+/// </summary>
+public sealed record IrLockType : IrType
+{
+    protected override string Describe() => "SemaphoreSlim";
+}
+
 /// <summary>The spec-only ghost sequence <c>Seq&lt;T&gt;</c>.</summary>
 public sealed record IrSeqType(IrType Element) : IrType
 {
@@ -257,6 +266,9 @@ public sealed record IrLiteral(IrLoc Loc, object? Value) : IrExpr(Loc);
 /// not be confused.
 /// </summary>
 public sealed record IrNull(IrLoc Loc) : IrExpr(Loc);
+
+/// <summary>R34.2. <c>new SemaphoreSlim(1, 1)</c>: a lock, created at publication (R34.8).</summary>
+public sealed record IrNewLock(IrLoc Loc) : IrExpr(Loc);
 
 /// <summary>
 /// An operation on the ghost inductive list <c>SpecList&lt;T&gt;</c> (R10.5).
@@ -727,6 +739,12 @@ public sealed record IrReturn(IrLoc Loc, IrExpr? Value) : IrStmt(Loc);
 
 public sealed record IrExprStmt(IrLoc Loc, IrExpr Expr) : IrStmt(Loc);
 
+/// <summary>R34.7. <c>l.Wait()</c>: acquire the lock, and open its invariant.</summary>
+public sealed record IrAcquire(IrLoc Loc, IrExpr Lock) : IrStmt(Loc);
+
+/// <summary>R34.7. <c>l.Release()</c>: close the lock's invariant, and release it.</summary>
+public sealed record IrRelease(IrLoc Loc, IrExpr Lock) : IrStmt(Loc);
+
 /// <summary>R22.20, R22.25. A bulk operation of <c>System.Array</c>; its arguments, by kind:</summary>
 /// <list type="bullet">
 /// <item><c>Copy</c>: <c>src, dst, len</c> -- <c>Array.Copy(src, dst, len)</c>.</item>
@@ -980,6 +998,12 @@ public sealed record IrFieldDecl(IrLoc Loc, string Name, IrType Type)
     /// whoever holds the struct holds the object's invariant alongside it.
     /// </summary>
     public bool IsOwned { get; init; }
+
+    /// <summary>R34.3. <c>[GuardedBy("l")]</c>: reachable only while holding lock field <c>l</c>.</summary>
+    public string? GuardedBy { get; init; }
+
+    /// <summary>R34.3. A <c>readonly</c> field: written only by the constructor.</summary>
+    public bool IsReadOnly { get; init; }
 }
 
 /// <summary>One argument of a recursive class's model constructor (R10.5).</summary>
@@ -1086,6 +1110,14 @@ public sealed record IrClass(
 {
     /// <summary>R15.1. The class's own type parameters, in declaration order.</summary>
     public ImmutableArray<string> TypeParameters { get; init; } = [];
+
+    /// <summary>
+    /// R34.3. A shared class: one lock field and at least one <c>[GuardedBy]</c> field. Its
+    /// objects are owned by nobody; a reference is a duplicable handle (R34.6).
+    /// </summary>
+    public string? LockField { get; init; }
+
+    public bool IsShared => LockField is not null;
 
     /// <summary>
     /// R12.1. <c>[Plain]</c>: the class carries no derived ownership. Only its

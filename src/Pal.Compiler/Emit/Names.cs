@@ -488,6 +488,7 @@ public static class Types
         // refinement of `exn` to its discriminator.
         IrExnType { Name: null } => "exn",
         IrExnType e => Names.Qualified(Names.ExnType(e.Name)),
+        IrLockType => "Pulse.Lib.Conc.Lock.lock",
         _ => "unit",
     };
 

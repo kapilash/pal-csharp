@@ -103,6 +103,19 @@ public sealed class DecreasesAttribute(string measure) : Attribute
 public sealed class ConsumesAttribute : Attribute;
 
 /// <summary>
+/// doc/translation.md R34.3. The field is reachable only while holding the lock in field
+/// <paramref name="lockField"/>, a <c>readonly SemaphoreSlim</c> of the same class created
+/// with <c>new SemaphoreSlim(1, 1)</c>: between <c>Wait()</c> and <c>Release()</c>. A class
+/// with such a field is a <em>shared</em> class, whose objects may be used by several
+/// threads at once; its <c>[Invariant]</c> is the lock's.
+/// </summary>
+[AttributeUsage(AttributeTargets.Field)]
+public sealed class GuardedByAttribute(string lockField) : Attribute
+{
+    public string LockField { get; } = lockField;
+}
+
+/// <summary>
 /// R27.46. The argument is not null and its dynamic type is exactly <paramref name="type"/>,
 /// a translated class implementing the parameter's interface type. An open generic
 /// (<c>typeof(C&lt;&gt;)</c>) is constructed at the parameter type's arguments. Every caller

@@ -763,6 +763,28 @@ public sealed partial class ExprLowerer(SemanticModel model, WellKnown known, Di
 
     private IrExpr LowerObjectCreation(BaseObjectCreationExpressionSyntax node, IrLoc loc)
     {
+        // R34.2. A lock is `new SemaphoreSlim(1, 1)`, both arguments the literal 1: a maximum
+        // above one lets two threads in, and an initial count of zero is a lock created held.
+        if (WellKnown.IsSemaphoreSlim(model.GetTypeInfo(node).Type))
+        {
+            if (node.ArgumentList?.Arguments is [{ Expression: LiteralExpressionSyntax { Token.Value: 1 }, NameColon: null },
+                                                 { Expression: LiteralExpressionSyntax { Token.Value: 1 }, NameColon: null }] &&
+                node.Initializer is null)
+                return new IrNewLock(loc);
+            diagnostics.Error("PALCS0741", loc,
+                "A lock is created with exactly `new SemaphoreSlim(1, 1)`. A maximum count above one " +
+                "lets several threads in at once, and an initial count of zero creates it held " +
+                "(doc/translation.md R34.2).");
+            return new IrLiteral(loc, null);
+        }
+        if (WellKnown.IsReentrantLock(model.GetTypeInfo(node).Type))
+        {
+            diagnostics.Error("PALCS0740", loc,
+                $"`{model.GetTypeInfo(node).Type!.Name}` is a re-entrant lock: a holder that re-enters it " +
+                "is let in. Use a `readonly SemaphoreSlim` created with `new SemaphoreSlim(1, 1)` " +
+                "(doc/translation.md R34.2).");
+            return new IrLiteral(loc, null);
+        }
         if (node.ArgumentList is { } arguments && !ArgumentsInOrder(arguments))
             return new IrLiteral(loc, null);
         // R29.1. `new KeyValuePair<K, V>(k, v)` is the pair `(k, v)`.
@@ -2583,6 +2605,27 @@ public sealed partial class ExprLowerer(SemanticModel model, WellKnown known, Di
 
     private IrExpr LowerInvocation(InvocationExpressionSyntax node, IrLoc loc)
     {
+        // R34.2. `Monitor.Enter` and the other members of a re-entrant lock are refused; a
+        // `SemaphoreSlim` member reaches here only if it is not a bare `Wait()`/`Release()`
+        // statement (StmtLowerer), which is every other use of the type.
+        if (model.GetSymbolInfo(node).Symbol is IMethodSymbol { ContainingType: var lockType } lockMember)
+        {
+            if (WellKnown.IsReentrantLock(lockType))
+            {
+                diagnostics.Error("PALCS0740", loc,
+                    $"`{lockType!.Name}.{lockMember.Name}` is a re-entrant lock's: a holder that re-enters " +
+                    "it is let in. Use a `readonly SemaphoreSlim` created with `new SemaphoreSlim(1, 1)` " +
+                    "(doc/translation.md R34.2).");
+                return new IrLiteral(loc, null);
+            }
+            if (WellKnown.IsSemaphoreSlim(lockType))
+            {
+                diagnostics.Error("PALCS0741", loc,
+                    $"`SemaphoreSlim.{lockMember.Name}` is used here in a form with no rule. A lock is used " +
+                    "only as the statements `l.Wait();` and `l.Release();` (doc/translation.md R34.2, R34.7).");
+                return new IrLiteral(loc, null);
+            }
+        }
         if (!ArgumentsInOrder(node.ArgumentList)) return new IrLiteral(loc, null);
         if (model.GetSymbolInfo(node).Symbol is not IMethodSymbol method) return Unsupported(node, loc);
 

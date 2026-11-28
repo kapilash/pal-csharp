@@ -38,6 +38,7 @@ public sealed class WellKnown
         PreservesValueAttribute = Type("PreservesValueAttribute");
         DecreasesAttribute = Type("DecreasesAttribute");
         ConsumesAttribute = Type("ConsumesAttribute");
+        GuardedByAttribute = Type("GuardedByAttribute");
         ExactlyAttribute = Type("ExactlyAttribute");
         CallbackAttribute = Type("CallbackAttribute");
         PlainAttribute = Type("PlainAttribute");
@@ -155,6 +156,7 @@ public sealed class WellKnown
     public INamedTypeSymbol PreservesValueAttribute { get; }
     public INamedTypeSymbol DecreasesAttribute { get; }
     public INamedTypeSymbol ConsumesAttribute { get; }
+    public INamedTypeSymbol GuardedByAttribute { get; }
     public INamedTypeSymbol ExactlyAttribute { get; }
     /// <summary>R27.39. <c>[Callback]</c>: a delegate parameter called with region pointers.</summary>
     public INamedTypeSymbol CallbackAttribute { get; }
@@ -445,6 +447,13 @@ public sealed class WellKnown
         return null;
     }
 
+    /// <summary>
+    /// R34.3. A shared class: one with a <c>[GuardedBy]</c> field. It is translated without a
+    /// model, so it is asked about separately from <see cref="HasModel"/>.
+    /// </summary>
+    public bool IsSharedClass(INamedTypeSymbol type) =>
+        type.OriginalDefinition.GetMembers().OfType<IFieldSymbol>().Any(f => Declarations.Has(f, GuardedByAttribute));
+
     public bool HasModel(INamedTypeSymbol type)
     {
         // R27.3. A `[Region]` class's `[Model]` is the view of one node, not an object
@@ -566,6 +575,19 @@ public sealed class WellKnown
 
     public static bool IsObj(IrType? t) => t is IrUserSpecType { FStar: ObjType };
 
+    private static string? FullName(ITypeSymbol? t) => t?.OriginalDefinition.ToDisplayString();
+
+    /// <summary>R34.2. <c>System.Threading.SemaphoreSlim</c>.</summary>
+    public static bool IsSemaphoreSlim(ITypeSymbol? t) => FullName(t) == "System.Threading.SemaphoreSlim";
+
+    /// <summary>
+    /// R34.2. The re-entrant locks: <c>Monitor</c> (and so the <c>lock</c> statement),
+    /// <c>System.Threading.Lock</c> and <c>Mutex</c>. A holder that re-enters one is let
+    /// in, which <c>Pulse.Lib.Conc.Lock</c>'s contract does not allow (PALCS0740).
+    /// </summary>
+    public static bool IsReentrantLock(ITypeSymbol? t) =>
+        FullName(t) is "System.Threading.Monitor" or "System.Threading.Lock" or "System.Threading.Mutex";
+
     /// <summary>
     /// R29.4. <c>object</c>, and the enumerator interfaces a collection's explicit members
     /// return: a value of one of them is an <see cref="ObjType"/>.
@@ -615,6 +637,10 @@ public sealed class WellKnown
         {
             case null:
                 return null;
+            // R34.2. `SemaphoreSlim` is a lock. Which constructor call and which members are
+            // allowed is the lowering's business; the type itself always has this reading.
+            case INamedTypeSymbol lockType when IsSemaphoreSlim(lockType):
+                return new IrLockType();
             // R35. One level of nesting: `T[][]` is a jagged array; `T[][][]` and deeper have
             // no rule (PALCS0750, reported where the type is written).
             case IArrayTypeSymbol { Rank: 1, ElementType: IArrayTypeSymbol { ElementType: IArrayTypeSymbol } }:
@@ -736,7 +762,7 @@ public sealed class WellKnown
                     ? ak with { Nullable = alias.NullableAnnotation == NullableAnnotation.Annotated }
                     : null;
             case INamedTypeSymbol { TypeKind: TypeKind.Class } named
-                when HasModel(named) || IsPlainLike(named.OriginalDefinition):
+                when HasModel(named) || IsPlainLike(named.OriginalDefinition) || IsSharedClass(named):
             {
                 // R15.3. A constructed generic class carries its resolved arguments. An
                 // argument this cannot map makes the whole type unmappable, so the
