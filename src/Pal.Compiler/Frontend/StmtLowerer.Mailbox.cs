@@ -39,8 +39,23 @@ public sealed partial class StmtLowerer
         }
 
         if (node.Expression is not InvocationExpressionSyntax call ||
-            model.GetSymbolInfo(call).Symbol is not IMethodSymbol member ||
-            !(WellKnown.IsMailbox(member.ContainingType) || WellKnown.IsEndpoint(member.ContainingType)))
+            model.GetSymbolInfo(call).Symbol is not IMethodSymbol member)
+            return null;
+
+        // R36.10. `ask.Reply(v);` on the received request; `outbox.Ask(x);` and `answer.Await();`
+        // are their expressions with the result unused, which ExprLowerer checks.
+        if (WellKnown.IsAsk(member.ContainingType))
+        {
+            if (member.Name == "Reply" && call.Expression is MemberAccessExpressionSyntax { Expression: var asked } &&
+                IsEndpointName(asked) && call.ArgumentList.Arguments is [var response])
+                return new IrReply(loc, _code.Lower(asked), _code.Lower(response.Expression));
+            AskElsewhere(diagnostics, loc);
+            return Nothing(loc);
+        }
+        if (WellKnown.IsMailboxAsk(member.ContainingType) || WellKnown.IsAnswer(member.ContainingType))
+            return new IrExprStmt(loc, _code.Lower(call));
+
+        if (!(WellKnown.IsMailbox(member.ContainingType) || WellKnown.IsEndpoint(member.ContainingType)))
             return null;
 
         if (WellKnown.IsMailbox(member.ContainingType)) return CreateElsewhere(loc);
@@ -98,6 +113,14 @@ public sealed partial class StmtLowerer
         {
             var (invariants, decreases, body) = ExtractLoopSpecs(node.Statement);
             var statements = body is IrBlock b ? b.Statements : [body];
+            // R36.10. Exactly one reply on every path through the body.
+            if (message is IrAskType && !AnsweredOnce(local.Name, statements))
+                diagnostics.Error("PALCS0767", loc,
+                    $"`{local.Name}` is a request, and some path through this loop's body does not reply to it " +
+                    "exactly once: it reaches the end of the body, a `break`, a `continue`, a `return` or a " +
+                    "`throw` with no `" + local.Name + ".Reply(…)`, or with two, or replies inside a nested loop. " +
+                    "An unanswered client waits forever. Reply exactly once on every path " +
+                    "(doc/translation.md R36.10).");
             var received = new IrBlock(loc,
                 [new IrLocalDecl(loc, local.Name, message, new IrReceived(loc, message) { Type = message }), .. statements]);
             var test = new IrIf(loc, new IrReceive(loc, reader, message) { Type = IrPrim.Bool }, received, new IrBreak(loc));
@@ -146,6 +169,15 @@ public sealed partial class StmtLowerer
     private bool OwnedMessage(ITypeSymbol type) =>
         known.MapType(type) is IrArrayType or IrClassType && !(type is INamedTypeSymbol n && known.IsSharedClass(n));
 
+    /// <summary>R36.10. PALCS0766: a request or an answer used outside its forms.</summary>
+    internal static void AskElsewhere(Pal.Compiler.Diagnostics.DiagnosticBag diagnostics, IrLoc loc) =>
+        diagnostics.Error("PALCS0766", loc,
+            "A request is made only as `var answer = writer.Ask(request);` (or that call as a statement), " +
+            "awaited only as `var reply = answer.Await();` (or as a statement), and answered only as the " +
+            "statement `ask.Reply(response);` on the `ask` a receive loop declared; `ask.Request` reads it. " +
+            "An `Ask` or an `Answer` is not stored, returned or passed: each holds one half of a one-shot " +
+            "reply, and the translation follows it only through these forms (doc/translation.md R36.10).");
+
     /// <summary>R36.9. PALCS0765: an owned message posted through a tag where a failure would lose it.</summary>
     internal static void LossyPost(Pal.Compiler.Diagnostics.DiagnosticBag diagnostics, IrLoc loc) =>
         diagnostics.Error("PALCS0765", loc,
@@ -154,6 +186,53 @@ public sealed partial class StmtLowerer
             "A tag's post fails once the mailbox is complete, and then the message is handed back: the " +
             "arm where it failed owns `m` again. Anywhere else the message would be silently discarded " +
             "(doc/translation.md R36.9).");
+
+    /// <summary>
+    /// R36.10. Whether every path through <paramref name="body"/> replies to <paramref name="ask"/>
+    /// exactly once. A path ends at the body's end or at a jump. Each path's count of replies
+    /// is followed through blocks and both arms of each <c>if</c>; a reply inside any other
+    /// compound statement (a nested loop, a <c>try</c>) makes the count unknown, and so wrong.
+    /// </summary>
+    private static bool AnsweredOnce(string ask, ImmutableArray<IrStmt> body)
+    {
+        const int Unknown = -1;
+        bool IsReply(IrStmt s) => s is IrReply { Ask: IrVar v } && v.Name == ask;
+        (HashSet<int> Through, HashSet<int> Exits) Seq(ImmutableArray<IrStmt> stmts, HashSet<int> at)
+        {
+            var exits = new HashSet<int>();
+            var current = at;
+            foreach (var s in stmts)
+            {
+                if (current.Count == 0) break;
+                var (through, e) = One(s, current);
+                exits.UnionWith(e);
+                current = through;
+            }
+            return (current, exits);
+        }
+        (HashSet<int> Through, HashSet<int> Exits) One(IrStmt s, HashSet<int> at)
+        {
+            switch (s)
+            {
+                case IrReply when IsReply(s):
+                    return ([.. at.Select(c => c == Unknown ? Unknown : Math.Min(c + 1, 2))], []);
+                case IrBlock b:
+                    return Seq(b.Statements, at);
+                case IrIf i:
+                {
+                    var (t1, e1) = One(i.Then, at);
+                    var (t2, e2) = i.Else is null ? (at, new HashSet<int>()) : One(i.Else, at);
+                    return ([.. t1, .. t2], [.. e1, .. e2]);
+                }
+                case IrBreak or IrContinue or IrReturn or IrThrow:
+                    return ([], at);
+                default:
+                    return Passes.Check.Statements(s).Any(IsReply) ? ([Unknown], []) : (at, []);
+            }
+        }
+        var (end, jumps) = Seq(body, [0]);
+        return end.Concat(jumps).All(c => c == 1);
+    }
 
     /// <summary>R36.2. An endpoint is named by a local or a parameter.</summary>
     private bool IsEndpointName(ExpressionSyntax e) =>

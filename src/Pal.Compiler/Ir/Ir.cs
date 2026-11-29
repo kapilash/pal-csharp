@@ -119,12 +119,26 @@ public sealed record IrMailboxType(IrType Message, bool IsWriter) : IrType
     {
         IrArrayType { IsJagged: false, Element: var e } => IsValue(e),
         IrClassType { Nullable: false } k => isMessageClass(k),
+        // R36.10. A request carries its reply right; both halves are values for now.
+        IrAskType ask => IsValue(ask.Request) && IsValue(ask.Response),
         _ => IsValue(message),
     };
 
     /// <summary>R36.4. A message that carries nothing: a value of a primitive type.</summary>
     public static bool IsValue(IrType t) =>
         t is IrPrim { Kind: not (PrimKind.Void or PrimKind.SpecInt or PrimKind.SpecNat or PrimKind.SlProp) };
+}
+
+/// <summary>R36.10. <c>Ask&lt;TReq, TResp&gt;</c>: a request and the one right to answer it.</summary>
+public sealed record IrAskType(IrType Request, IrType Response) : IrType
+{
+    protected override string Describe() => $"Ask<{Request}, {Response}>";
+}
+
+/// <summary>R36.10. <c>Answer&lt;T&gt;</c>: the client's half of a request.</summary>
+public sealed record IrAnswerType(IrType Response) : IrType
+{
+    protected override string Describe() => $"Answer<{Response}>";
 }
 
 /// <summary>The spec-only ghost sequence <c>Seq&lt;T&gt;</c>.</summary>
@@ -316,6 +330,15 @@ public sealed record IrTagPost(IrLoc Loc, IrExpr Tag, IrExpr Message) : IrExpr(L
     /// </summary>
     public bool Keeps { get; init; }
 }
+
+/// <summary>R36.10. <c>writer.Ask(request)</c>: the answer, a local's initializer or discarded.</summary>
+public sealed record IrAsk(IrLoc Loc, IrExpr Writer, IrExpr Request) : IrExpr(Loc);
+
+/// <summary>R36.10. <c>answer.Await()</c>: the reply.</summary>
+public sealed record IrAwait(IrLoc Loc, IrExpr Answer) : IrExpr(Loc);
+
+/// <summary>R36.10. <c>ask.Request</c>.</summary>
+public sealed record IrAskRequest(IrLoc Loc, IrExpr Ask) : IrExpr(Loc);
 
 /// <summary>R36.9. <c>writer.Tag()</c>, the initializer of a tag local.</summary>
 public sealed record IrTagOf(IrLoc Loc, IrExpr Writer) : IrExpr(Loc);
@@ -839,6 +862,9 @@ public sealed record IrMailboxCreate(IrLoc Loc, string Writer, string Reader, Ir
 /// the message, named by <paramref name="Message"/>'s local, is the arm's again.
 /// </summary>
 public sealed record IrReclaim(IrLoc Loc, string Message) : IrStmt(Loc);
+
+/// <summary>R36.10. <c>ask.Reply(response);</c>: spends the received request's reply right.</summary>
+public sealed record IrReply(IrLoc Loc, IrExpr Ask, IrExpr Response) : IrStmt(Loc);
 
 /// <summary>R36.5. <c>writer.Post(message);</c></summary>
 public sealed record IrPost(IrLoc Loc, IrExpr Writer, IrExpr Message) : IrStmt(Loc);

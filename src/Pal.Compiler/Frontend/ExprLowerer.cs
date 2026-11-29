@@ -1593,6 +1593,14 @@ public sealed partial class ExprLowerer(SemanticModel model, WellKnown known, Di
         }
 
         if (Bcl.Member(symbol, loc) is { } bclMember) return bclMember;
+        // R36.10. `ask.Request`, on a request named by a local.
+        if (symbol is IPropertySymbol { Name: "Request" } rp && WellKnown.IsAsk(rp.ContainingType))
+        {
+            if (node.Expression is IdentifierNameSyntax && model.GetSymbolInfo(node.Expression).Symbol is ILocalSymbol)
+                return new IrAskRequest(loc, Lower(node.Expression)) { Type = known.MapType(rp.Type) };
+            StmtLowerer.AskElsewhere(diagnostics, loc);
+            return new IrLiteral(loc, null);
+        }
         // R28.2. The borrowed object, and its fields, inside a borrowing struct's member.
         if (HeldMember(node, symbol, loc) is { } heldMember) return heldMember;
         if (BorrowedMember(node, symbol, loc) is { } borrowedMember) return borrowedMember;
@@ -2600,6 +2608,30 @@ public sealed partial class ExprLowerer(SemanticModel model, WellKnown known, Di
             { MachineArgs = true, Type = pair };
 
     /// <summary>
+    /// R36.10. <c>writer.Ask(x)</c> and <c>answer.Await()</c>, each a local's initializer or a
+    /// statement, on an endpoint named by a local or a parameter; <c>Ask</c> only on a writer,
+    /// whose post cannot fail. Anything else is PALCS0766.
+    /// </summary>
+    private IrExpr AskOperation(InvocationExpressionSyntax node, IMethodSymbol member, IrLoc loc)
+    {
+        var place = node.Parent is ExpressionStatementSyntax or EqualsValueClauseSyntax
+        {
+            Parent: VariableDeclaratorSyntax { Parent.Parent: LocalDeclarationStatementSyntax },
+        };
+        if (!place ||
+            node.Expression is not MemberAccessExpressionSyntax { Expression: IdentifierNameSyntax receiver } ||
+            model.GetSymbolInfo(receiver).Symbol is not (ILocalSymbol or IParameterSymbol) ||
+            member.Name == "Ask" && !WellKnown.IsMailboxWriter(model.GetTypeInfo(receiver).Type))
+        {
+            StmtLowerer.AskElsewhere(diagnostics, loc);
+            return new IrLiteral(loc, null);
+        }
+        return member.Name == "Ask"
+            ? new IrAsk(loc, Lower(receiver), Lower(node.ArgumentList.Arguments[0].Expression)) { Type = known.MapType(member.ReturnType) }
+            : new IrAwait(loc, Lower(receiver)) { Type = known.MapType(member.ReturnType) };
+    }
+
+    /// <summary>
     /// R36.9. <c>tag.Post(x)</c> as a local's initializer, an <c>if</c> condition or a
     /// statement, and <c>writer.Tag()</c> as a local's initializer, each on an endpoint named
     /// by a local or a parameter. Anything else is PALCS0764.
@@ -2680,6 +2712,15 @@ public sealed partial class ExprLowerer(SemanticModel model, WellKnown known, Di
                 diagnostics.Error("PALCS0741", loc,
                     $"`SemaphoreSlim.{lockMember.Name}` is used here in a form with no rule. A lock is used " +
                     "only as the statements `l.Wait();` and `l.Release();` (doc/translation.md R34.2, R34.7).");
+                return new IrLiteral(loc, null);
+            }
+            // R36.10. `writer.Ask(x)` and `answer.Await()`, in fixed positions.
+            if (WellKnown.IsMailboxAsk(lockType) && lockMember.Name == "Ask" ||
+                WellKnown.IsAnswer(lockType) && lockMember.Name == "Await")
+                return AskOperation(node, lockMember, loc);
+            if (WellKnown.IsAsk(lockType))
+            {
+                StmtLowerer.AskElsewhere(diagnostics, loc);
                 return new IrLiteral(loc, null);
             }
             // R36.9. A tag's `Post`, and a writer's `Tag()`, are expressions in fixed positions.

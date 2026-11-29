@@ -2224,6 +2224,21 @@ public sealed class CodeEmitter(
             }
             // R36.3. An endpoint is dropped at whatever share it holds, which only the
             // library's implicit can name (F97).
+            // R36.10. An answer may be ignored; a request may not go unanswered (PALCS0767).
+            if (local.Kind == SlotKind.Endpoint && local.Type is IrAnswerType)
+            {
+                Line($"MB.drop_answer {local.Binder};");
+                continue;
+            }
+            if (local.Kind == SlotKind.Endpoint && local.Type is IrAskType)
+            {
+                diagnostics.Error("PALCS0767", _asked.TryGetValue(local.Name, out var at) ? at : default!,
+                    $"`{local.Name}` is a request this receive loop took, and a path reaches the end of its " +
+                    "scope without `" + local.Name + ".Reply(…)`. Its client waits for that reply forever. Reply " +
+                    "exactly once on every path (doc/translation.md R36.10).");
+                Line($"drop_ ({local.Resource("")});");
+                continue;
+            }
             if (local.Kind == SlotKind.Endpoint && local.Type is IrMailboxType { IsTag: true })
             {
                 Line($"MB.drop_tag {local.Binder};");
@@ -2540,6 +2555,32 @@ public sealed class CodeEmitter(
                 _objectLocals.Add(back);
                 return;
 
+            // R36.10. `var answer = writer.Ask(x);`: the request posted, the answer kept.
+            case IrLocalDecl { Init: IrAsk ak } ad when Endpoint(ak.Writer) is { } aw:
+            {
+                var binder = Names.Local(ad.Name);
+                Line($"let {binder} = MB.ask_post {aw.Binder} {Atom(Expr(ak.Request))};");
+                var answer = new Slot(ad.Name, ad.Type, SlotKind.Endpoint, binder);
+                _slots[ad.Name] = answer;
+                _objectLocals.Add(answer);
+                return;
+            }
+
+            // R36.10. `writer.Ask(x);`: the request posted, its answer ignored.
+            case IrExprStmt { Expr: IrAsk ak } when Endpoint(ak.Writer) is { } aw:
+            {
+                var ignored = Fresh();
+                Line($"let {ignored} = MB.ask_post {aw.Binder} {Atom(Expr(ak.Request))};");
+                Line($"MB.drop_answer {ignored};");
+                return;
+            }
+
+            // R36.10. `ask.Reply(v);`: the one reply, spending the request's reply right.
+            case IrReply rp when Endpoint(rp.Ask) is { } rs:
+                Line($"MB.reply {rs.Binder} {Atom(Expr(rp.Response))};");
+                _objectLocals.RemoveAll(l => l.Binder == rs.Binder);
+                return;
+
             // R36.9. `var tag = writer.Tag();`: the tag is the mailbox, found at the local's name.
             case IrLocalDecl { Init: IrTagOf to } td when Endpoint(to.Writer) is { } tw:
             {
@@ -2559,8 +2600,17 @@ public sealed class CodeEmitter(
                 var inv = Types.MessageInv(rd.Type);
                 Line($"let {binder} = fst {res};");
                 Line($"rewrite ({inv} (fst {res})) as ({inv} {binder});");
-                Line($"unfold ({inv} {binder});");
                 _received = null;
+                // R36.10. A request keeps its reply right folded: `reply` takes it whole.
+                if (rd.Type is IrAskType)
+                {
+                    var asked = new Slot(rd.Name, rd.Type, SlotKind.Endpoint, binder);
+                    _slots[rd.Name] = asked;
+                    _objectLocals.Add(asked);
+                    _asked[rd.Name] = rd.Loc;
+                    return;
+                }
+                Line($"unfold ({inv} {binder});");
                 // A shared object received holds some handle, as a constructor's result does,
                 // and is bound the way R34.6 binds that one.
                 if (rd.Type is IrClassType received && PulseEmitter.IsShared(received))
@@ -4737,6 +4787,9 @@ public sealed class CodeEmitter(
 
     private readonly Dictionary<Action, (int Mark, Action? Inner)> _dropping = new();
 
+    /// <summary>R36.10. Where each received request was declared, for PALCS0767.</summary>
+    private readonly Dictionary<string, IrLoc> _asked = new();
+
     /// <summary>Whether an epilogue would emit nothing here: none, or a drop of no locals around none.</summary>
     private bool Silent(Action? epilogue) =>
         epilogue is null ||
@@ -5081,6 +5134,19 @@ public sealed class CodeEmitter(
             case IrLiteral l:
                 return Types.Literal(l.Value, l.Type);
 
+            // R36.10. `answer.Await()`: the one reply, spending the answer.
+            case IrAwait aw when Endpoint(aw.Answer) is { } an:
+            {
+                var reply = Fresh();
+                Line($"let {reply} = MB.await {an.Binder} {Default(((IrAnswerType)an.Type).Response)};");
+                _objectLocals.RemoveAll(l => l.Binder == an.Binder);
+                return reply;
+            }
+
+            // R36.10. `ask.Request`: a field of the request's value.
+            case IrAskRequest ar when Endpoint(ar.Ask) is { } aq:
+                return $"{aq.Binder}.MB.req";
+
             // R36.9. `tag.Post(x)`: a step, whose flag is the value. What a closed mailbox hands
             // back is dropped, because the C# local cannot say which case it is in.
             case IrTagPost tp when Endpoint(tp.Tag) is { } tg:
@@ -5102,6 +5168,12 @@ public sealed class CodeEmitter(
                 // What a receive returns when the mailbox is complete. No code reads it: the
                 // loop breaks.
                 var fallback = rc.Message switch { IrArrayType => "A.null", IrClassType => "B.null", _ => Default(rc.Message) };
+                // R36.10. A request's default is a request over a fresh channel.
+                if (rc.Message is IrAskType none)
+                {
+                    fallback = Fresh();
+                    Line($"let {fallback} = MB.no_ask #{Types.Atom(none.Request)} #{Types.Atom(none.Response)} {Default(none.Request)};");
+                }
                 Line($"let {res} = MB.receive #_ #{Types.MessageInv(rc.Message)} {rr.Binder} {fallback};");
                 _received = res;
                 return $"(snd {res})";

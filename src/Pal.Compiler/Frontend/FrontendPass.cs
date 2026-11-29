@@ -1728,6 +1728,12 @@ public static partial class FrontendPass
             // nothing else can. R25.1. A comparer is a value like a type parameter's.
             // R36.2. An endpoint is a local or a parameter: one stored in an object would be a
             // free reference, which shutdown model (a) does not have.
+            if (mapped is IrAskType or IrAnswerType)
+            {
+                StmtLowerer.AskElsewhere(diagnostics, Locations.From(member.Locations.FirstOrDefault() ?? Location.None));
+                ok = false;
+                continue;
+            }
             if (mapped is IrMailboxType)
             {
                 diagnostics.Error("PALCS0763",
@@ -2901,6 +2907,12 @@ public static partial class FrontendPass
             diagnostics.UnsupportedType(loc, $"The return type `{symbol.ReturnType}`", symbol.ReturnType);
             return null;
         }
+        // R36.10. Nor is a request or an answer.
+        if (returnType is IrAskType or IrAnswerType)
+        {
+            StmtLowerer.AskElsewhere(diagnostics, loc);
+            return null;
+        }
         // R36.2. An endpoint is not returned: its share would leave the block that lends it.
         if (returnType is IrMailboxType)
         {
@@ -3342,6 +3354,12 @@ public static partial class FrontendPass
             if (type is null)
             {
                 diagnostics.UnsupportedType(loc, $"The parameter type `{p.Type}`", p.Type);
+                continue;
+            }
+            // R36.10. A request or an answer is not passed.
+            if (type is IrAskType or IrAnswerType)
+            {
+                StmtLowerer.AskElsewhere(diagnostics, loc);
                 continue;
             }
 

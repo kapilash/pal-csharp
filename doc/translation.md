@@ -11547,7 +11547,10 @@ endpoint is (R36.8). The probe is `test/pulse_facts/MailboxTagFacts.fst` (F101).
 
 ### R36.10 Request/reply: `Ask<TReq, TResp>` and `Answer<T>`
 
-**Status: specified, probe verified (F102); not yet in the translator.**
+**Status: implemented.** `test/mailbox_actors` `Counters`: a server answering on both arms
+of a branch, a client with two requests in flight and one ignored answer. Diagnostics cases
+`MailboxAskUnanswered` (PALCS0767) and `MailboxAskElsewhere` (PALCS0766); refusal case
+`MailboxAwaitTwice`.
 
 A request carries the one right to answer it:
 
@@ -11576,8 +11579,13 @@ a field of a value.
 
 **Exactly once is the translator's check, not Pulse's.** Pulse's resources are affine, so a
 dropped reply right is not a Pulse error, and its client would wait forever. So the
-translator refuses to drop one. A received `ask` that reaches the end of its scope, on any
-path, with its reply right unspent is **PALCS0767**. This is the same kind of refusal as
+translator refuses to drop one. Every path through a receive loop's body over requests must
+reply to its `ask` exactly once: each path's count of `Reply` calls is followed through
+blocks and both arms of each `if`, to the body's end and to every `break`, `continue`,
+`return` and `throw`. A path with none, a path with two, and a `Reply` inside a nested loop
+or `try` are **PALCS0767** (`StmtLowerer.AnsweredOnce`). The check is structural, on the
+lowered body, so it does not depend on what the emitter tracks per branch. The emitter's
+drop of an unspent request reports PALCS0767 too, as a backstop. This is the same kind of refusal as
 pal-go's never-drop list (a held lock): a translation refusal under §0, and it is stated as
 one, not as a proof. With it, a verified server that terminates its loop body has answered
 every request it received.
@@ -11591,7 +11599,10 @@ that never terminates.
 **For now:** `TReq` and `TResp` are value types (R36.4's `msg_value`). Only a writer can
 `Ask`: a writer's post cannot fail. A tag's post can, and then the reply right would come
 back to the client, which needs its own rule. `Ask(x)` and `Await()` are a local's
-initializer or a statement; `Reply` is a statement, on the received local. An `Ask` or
-`Answer` is not stored, returned or passed. Other forms are **PALCS0766**. A relation
+initializer or a statement; `Reply` is a statement, on the received local, and
+`ask.Request` reads that local. An `Ask` or `Answer` is not stored, returned or passed (a
+field, a result or a parameter of either type is refused). Other forms are **PALCS0766**.
+An ignored answer (`outbox.Ask(x);`, or an `Answer` local never awaited) is dropped: the
+client may stop caring, and the server's reply goes into a channel nobody reads. A relation
 between the reply and the request ("the reply is twice the request") needs message
 predicates stated by the user (R36.8).

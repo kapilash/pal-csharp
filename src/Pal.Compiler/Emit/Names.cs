@@ -513,6 +513,9 @@ public static class Types
         IrLockType => "Pulse.Lib.Conc.Lock.lock",
         // R36.3. Both endpoints are the one channel.
         IrMailboxType m => $"MB.mailbox {Atom(m.Message)}",
+        // R36.10. A request is a value holding its reply channel; an answer is that channel.
+        IrAskType k => $"MB.ask {Atom(k.Request)} {Atom(k.Response)}",
+        IrAnswerType w => $"Pulse.Lib.Conc.Chan.chan {Atom(w.Response)}",
         _ => "unit",
     };
 
@@ -526,6 +529,7 @@ public static class Types
     {
         IrArrayType a => $"(MB.msg_array #{Atom(a.Element)})",
         IrClassType k => $"{Names.ClassModule(k.Name)}.{Names.ClassMessage(k.Name)}",
+        IrAskType ask => $"(MB.msg_ask #{Atom(ask.Request)} #{Atom(ask.Response)})",
         _ => $"(MB.msg_value #{Atom(message)})",
     };
 

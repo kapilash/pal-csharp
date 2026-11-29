@@ -184,6 +184,9 @@ public sealed record Slot(string Name, IrType Type, SlotKind Kind, string Binder
         SlotKind.Cell => $"R.pts_to {Binder} {value}",
         SlotKind.RefParam => $"R.pts_to {Binder} {Perm}{value}",
         // R36.3. A mailbox endpoint, at the fraction its `Index` names (or the one held).
+        // R36.10. A received request holds its reply right, folded; an answer, its half.
+        SlotKind.Endpoint when Type is IrAskType => $"MB.msg_ask {Binder}",
+        SlotKind.Endpoint when Type is IrAnswerType => $"MB.answer {Binder}",
         // R36.9. A tag holds some share, unnamed: nothing counts it.
         SlotKind.Endpoint when Type is IrMailboxType { IsTag: true } mt =>
             $"MB.tag {Binder} {Types.MessageInv(mt.Message)}",
@@ -369,7 +372,7 @@ public sealed class PulseEmitter(DiagnosticBag diagnostics)
         return stmts.Any(s => s is IrAcquire or IrThreadOp { Kind: ThreadOpKind.Join } or IrPost or IrComplete) ||
                stmts.SelectMany(s => s is IrThreadOp t ? t.Body.Args : Passes.Check.Expressions(s))
                    .SelectMany(Passes.Check.Subexpressions)
-                   .Any(e => e is IrReceive or IrTagPost || e is IrCall c && blocking(c.Callee));
+                   .Any(e => e is IrReceive or IrTagPost or IrAsk or IrAwait || e is IrCall c && blocking(c.Callee));
     }
 
     /// <summary>

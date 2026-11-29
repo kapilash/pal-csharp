@@ -612,6 +612,15 @@ public sealed class WellKnown
         !type.GetMembers().OfType<IFieldSymbol>().Any(f => !f.IsStatic &&
             SymbolEqualityComparer.Default.Equals(f.Type.OriginalDefinition, type.OriginalDefinition));
 
+    /// <summary>R36.10. <c>PalLang.Ask&lt;TReq, TResp&gt;</c>.</summary>
+    public static bool IsAsk(ITypeSymbol? t) => FullName(t) == "PalLang.Ask<TReq, TResp>";
+
+    /// <summary>R36.10. <c>PalLang.Answer&lt;T&gt;</c>.</summary>
+    public static bool IsAnswer(ITypeSymbol? t) => FullName(t) == "PalLang.Answer<T>";
+
+    /// <summary>R36.10. <c>PalLang.MailboxAsk</c>, whose extension <c>Ask</c> posts a request.</summary>
+    public static bool IsMailboxAsk(ITypeSymbol? t) => FullName(t) == "PalLang.MailboxAsk";
+
     /// <summary>R36.9. <c>PalLang.MailboxTag&lt;T&gt;</c>.</summary>
     public static bool IsMailboxTag(ITypeSymbol? t) => FullName(t) == "PalLang.MailboxTag<T>";
 
@@ -681,6 +690,13 @@ public sealed class WellKnown
                 return new IrLockType();
             // R36.3. An endpoint of a mailbox, when its message type has a predicate (R36.4);
             // otherwise no type, and PALCS0762 where it is written.
+            // R36.10. A request, and an answer, of value types.
+            case INamedTypeSymbol ask when IsAsk(ask):
+                return MapType(ask.TypeArguments[0]) is { } rq && MapType(ask.TypeArguments[1]) is { } rs &&
+                       IrMailboxType.IsValue(rq) && IrMailboxType.IsValue(rs)
+                    ? new IrAskType(rq, rs) : null;
+            case INamedTypeSymbol answer when IsAnswer(answer):
+                return MapType(answer.TypeArguments[0]) is { } ar && IrMailboxType.IsValue(ar) ? new IrAnswerType(ar) : null;
             case INamedTypeSymbol endpoint when IsEndpoint(endpoint):
                 return MapType(endpoint.TypeArguments[0]) is { } message && SendableMessage(endpoint.TypeArguments[0], message)
                     ? new IrMailboxType(message, IsMailboxWriter(endpoint)) { IsTag = IsMailboxTag(endpoint) }

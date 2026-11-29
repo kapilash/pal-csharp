@@ -19,7 +19,8 @@ namespace PalLang;
 /// empty and not completed, and returns <c>false</c> once it is completed and empty;
 /// <see cref="MailboxTag{T}.Post"/> blocks while the mailbox is full and not completed,
 /// returns <c>false</c> without posting once it is completed, and otherwise posts and
-/// returns <c>true</c>.
+/// returns <c>true</c>; <see cref="Answer{T}.Await"/> waits until <see cref="Ask{TReq, TResp}.Reply"/>
+/// has been called once, and returns what it was given.
 /// </para>
 /// <para>
 /// A verified program never posts after completing, nor completes twice (R36.6). Both
@@ -80,6 +81,64 @@ public sealed class MailboxReader<T>
     /// completed and empty. Written <c>while (inbox.Receive(out var m)) { … }</c>.
     /// </summary>
     public bool Receive(out T message) => _queue.Receive(out message);
+}
+
+/// <summary>
+/// A request and the one right to answer it (doc/translation.md R36.10). Received by a server
+/// from a <c>MailboxReader&lt;Ask&lt;TReq, TResp&gt;&gt;</c>, and answered once with
+/// <see cref="Reply"/>.
+/// </summary>
+public sealed class Ask<TReq, TResp>
+{
+    private readonly Answer<TResp> _answer;
+    internal Ask(TReq request, Answer<TResp> answer) { Request = request; _answer = answer; }
+
+    /// <summary>What was asked.</summary>
+    public TReq Request { get; }
+
+    /// <summary>The one reply. A second throws: a verified server replies exactly once.</summary>
+    public void Reply(TResp response) => _answer.Set(response);
+}
+
+/// <summary>The client's half of a request: <see cref="Await"/> waits for the one reply.</summary>
+public sealed class Answer<T>
+{
+    private readonly object _gate = new();
+    private T _value = default!;
+    private bool _set;
+
+    internal void Set(T value)
+    {
+        lock (_gate)
+        {
+            if (_set) throw new InvalidOperationException("Reply called twice.");
+            _value = value;
+            _set = true;
+            Monitor.PulseAll(_gate);
+        }
+    }
+
+    /// <summary>The reply, waiting until it is sent.</summary>
+    public T Await()
+    {
+        lock (_gate)
+        {
+            while (!_set) Monitor.Wait(_gate);
+            return _value;
+        }
+    }
+}
+
+/// <summary>Posting a request (doc/translation.md R36.10).</summary>
+public static class MailboxAsk
+{
+    /// <summary>Post <paramref name="request"/> with a fresh reply right; the answer is the caller's.</summary>
+    public static Answer<TResp> Ask<TReq, TResp>(this MailboxWriter<Ask<TReq, TResp>> outbox, TReq request)
+    {
+        var answer = new Answer<TResp>();
+        outbox.Post(new Ask<TReq, TResp>(request, answer));
+        return answer;
+    }
 }
 
 /// <summary>The queue: a ring buffer over a plain array, under one monitor.</summary>

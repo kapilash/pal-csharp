@@ -83,6 +83,7 @@ a third of it.
 | `MailboxUseAfterPost` | An array message belongs to its receiver once posted (R36.4). |
 | `MailboxObjectAfterPost` | An owned object message belongs to its receiver once posted (R36.4). |
 | `MailboxTagUseAfterPost` | An owned message a tag posted is the receiver's in the arm where the post succeeded (R36.9). |
+| `MailboxAwaitTwice` | An answer is awaited once (R36.10). |
 | `ThreadRace` | An array a thread owns is not used between `Start()` and `Join()` (R34.10). |
 | `ThreadNotJoined` | What a thread was given is not handed back by a method that never joins it (R34.10). |
 

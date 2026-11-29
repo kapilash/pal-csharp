@@ -545,6 +545,7 @@ public static class Check
         IrThreadOp { Kind: ThreadOpKind.Create } t => [t.Body],
         IrThreadOp t => t.Body.Args,
         IrMailboxCreate mc => [mc.Capacity],
+        IrReply rp => [rp.Ask, rp.Response],
         IrPost po => [po.Writer, po.Message],
         IrComplete co => [co.Writer],
         _ => [],
@@ -583,6 +584,9 @@ public static class Check
             IrReceive rc => [rc.Reader],
             IrTagPost tp => [tp.Tag, tp.Message],
             IrTagOf tf => [tf.Writer],
+            IrAsk ak => [ak.Writer, ak.Request],
+            IrAwait aw => [aw.Answer],
+            IrAskRequest ar => [ar.Ask],
             _ => [],
         };
         foreach (var kid in kids)
