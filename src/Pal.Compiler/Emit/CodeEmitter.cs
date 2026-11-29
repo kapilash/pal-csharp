@@ -2497,7 +2497,8 @@ public sealed class CodeEmitter(
                 // and the slot no longer owns it. Any other message is bound to a name
                 // first: a read of a cell holding an array is related to what the cell holds,
                 // so the array's `A.pts_to` is found at the name (as at any call).
-                if (po.Message is IrVar mv && _slots.TryGetValue(mv.Name, out var ms) && ms.Kind == SlotKind.Array)
+                // R36.4. So is an owned object: the message is the whole of it.
+                if (po.Message is IrVar mv && _slots.TryGetValue(mv.Name, out var ms) && ms.Kind is SlotKind.Array or SlotKind.Object)
                 {
                     message = ms.Binder;
                     _objectLocals.RemoveAll(l => l.Binder == ms.Binder);
@@ -2538,7 +2539,7 @@ public sealed class CodeEmitter(
                 _received = null;
                 // A shared object received holds some handle, as a constructor's result does,
                 // and is bound the way R34.6 binds that one.
-                if (rd.Type is IrClassType received)
+                if (rd.Type is IrClassType received && PulseEmitter.IsShared(received))
                 {
                     var raw = FreshValue(rd.Name);
                     var handle = new Slot(rd.Name, received, SlotKind.Shared, binder) { Index = raw };
@@ -2547,9 +2548,12 @@ public sealed class CodeEmitter(
                     _objectLocals.Add(handle);
                     return;
                 }
-                var message = new Slot(rd.Name, rd.Type, rd.Type is IrArrayType ? SlotKind.Array : SlotKind.Value, binder);
+                // An owned object received is owned as a constructor's result is (R3.8), and an
+                // array as a fresh one is.
+                var kind = rd.Type switch { IrArrayType => SlotKind.Array, IrClassType => SlotKind.Object, _ => SlotKind.Value };
+                var message = new Slot(rd.Name, rd.Type, kind, binder);
                 _slots[rd.Name] = message;
-                if (message.Kind == SlotKind.Array) _objectLocals.Add(message);
+                if (kind != SlotKind.Value) _objectLocals.Add(message);
                 return;
             }
 
@@ -4563,7 +4567,7 @@ public sealed class CodeEmitter(
                 _indent++;
                 UnitTailSequence(rest, plan, epilogue);
                 _indent--;
-                if (epilogue is null)
+                if (Silent(epilogue))
                 {
                     Line("} else { () }");
                 }
@@ -4571,7 +4575,7 @@ public sealed class CodeEmitter(
                 {
                     Line("} else {");
                     _indent++;
-                    epilogue();
+                    epilogue?.Invoke();
                     Line("()");
                     _indent--;
                     Line("}");
@@ -4625,6 +4629,7 @@ public sealed class CodeEmitter(
                     return own is [.., IrThrow or IrReturn or IrExprStmt { Expr: IrCall { DoesNotReturn: true } } or IrGhostStmt { Kind: GhostKind.Unreachable }]
                         ? own : [.. own, .. rest];
                 }
+                var splitMark = _objectLocals.Count;
                 Scoped(() =>
                 {
                     Sequence(b.Statements.RemoveRange(k, b.Statements.Length - k), plan);
@@ -4632,14 +4637,17 @@ public sealed class CodeEmitter(
                     {
                         Then = new IrBlock(split.Then.Loc, Arm(split.Then)),
                         Else = new IrBlock(split.Else?.Loc ?? split.Loc, Arm(split.Else)),
-                    }, plan, epilogue);
+                    }, plan, DroppingFrom(splitMark, epilogue));
                 }, dropAtEnd: false);
                 return;
             }
 
             case IrBlock b:
-                Scoped(() => UnitTailSequence(b.Statements, plan, epilogue), dropAtEnd: false);
+            {
+                var mark = _objectLocals.Count;
+                Scoped(() => UnitTailSequence(b.Statements, plan, DroppingFrom(mark, epilogue)), dropAtEnd: false);
                 return;
+            }
 
             // R27.54. `if (c) S` last in a loop body, where `S` calls a method that changes its
             // receiver: Pulse's join of `S` with the empty arm keeps neither arm's facts about
@@ -4676,6 +4684,37 @@ public sealed class CodeEmitter(
                 return;
         }
     }
+
+    /// <summary>
+    /// A tail block's locals go out of scope where each of its paths ends, which is where
+    /// that path's epilogue runs, so they are dropped there, before it. A block in tail
+    /// position is not closed by <see cref="Scoped"/>'s drop, because its last statement is
+    /// the path's value. The locals are restored after the path, because the next arm of an
+    /// enclosing <c>if</c> owns them as well, and an enclosing tail block's own drop must not
+    /// see them again. R36.5's receive loop needs this: the message is declared in the arm
+    /// that received it, which is the loop body's tail.
+    /// </summary>
+    private Action? DroppingFrom(int mark, Action? epilogue)
+    {
+        Action dropping = () =>
+        {
+            if (_objectLocals.Count <= mark) { epilogue?.Invoke(); return; }
+            var held = _objectLocals.Skip(mark).ToList();
+            DropLocals(null, mark);
+            _objectLocals.RemoveRange(mark, held.Count);
+            epilogue?.Invoke();
+            _objectLocals.AddRange(held);
+        };
+        _dropping[dropping] = (mark, epilogue);
+        return dropping;
+    }
+
+    private readonly Dictionary<Action, (int Mark, Action? Inner)> _dropping = new();
+
+    /// <summary>Whether an epilogue would emit nothing here: none, or a drop of no locals around none.</summary>
+    private bool Silent(Action? epilogue) =>
+        epilogue is null ||
+        _dropping.TryGetValue(epilogue, out var d) && _objectLocals.Count <= d.Mark && Silent(d.Inner);
 
     /// <summary>
     /// R26.5. The first non-final statement of a loop body that is an <c>if</c> one of

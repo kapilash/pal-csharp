@@ -198,7 +198,8 @@ with the master of nightly-2026-10-31, with Z3 5.3.0. That build's installed
 | F96 | **A `pure` conjunct of the shared handle is known after the handle's first `unfold`, for the rest of the method** (R34.5, R34.6). The method reads the record once (`unfold`, `B.op_Bang`, `fold`); the `fold` keeps the fact in the context, so `new byte[_size]` after `Release()` proves `0 <= _size` from the handle alone. With the same conjunct in the lock invariant it fails: `Failed to prove: FStar.Int32.v rec_var_this.fld__size >= 0`. Adding the conjunct changed nothing else: the handle's `dup` proof, `is_send` instance, the constructor's `fold` and a two-thread client verify as before. | A hand-edited translation of `test/shared_pool`'s pool with `Rent` allocating after `Release()`, verified; then `test/shared_pool`. |
 | F97 | **An endpoint copied into a thread is split, and `__thread` is told the half** (R36.6). With `share_writer` before `__thread` and `gather_writer` after `__join`, R34.10's wrappers need no change, and `complete` proves `q1 +. q2 == 1.0R` by SMT. With one thread, `__thread`'s fraction binder is solved from the two equal halves. With two created before either starts, the context holds ½, ¼, ¼ and the second `__thread` fails (`Cannot prove: MB.writer var_post …`). Passing `#(1.0R /. 2.0R /. 2.0R)` makes it verify, and `__start`, `__join` and the gathers then find their exact shares among the candidates. Dropping an endpoint with `drop_ (MB.reader r #_ inv)` fails, because `#_` is solved by the predicate's default `1.0R` (`Failed to prove: 1.0R /. 2.0R /. 2.0R +. 1.0R /. 2.0R /. 2.0R == 1.0R`), so dropping goes through `drop_reader`, whose fraction is an implicit. | `test/pulse_facts/MailboxFacts.fst:func_W_Run` and its negatives `complete_while_lent` (fails at `complete`) and `post_after_complete` (fails at `post`); `test/mailbox_actors:Tallies.Go`. |
 | F98 | **A conditional resource is reduced inside the branch on its condition, but a received array must be renamed before use.** After `let res = MB.receive …`, the context holds `if snd res then inv (fst res) else emp`. In `if (snd res) { … }`, the conditional is reduced to `inv (fst res)` with no rewrite, and the `else` arm has nothing to give back. pal-go relies on the same reduction after `recv_ok`. After `let var_b = fst res`, the array is still owned as `A.pts_to (fst res) _`, and `A.pts_to var_b _` is not found (Error 228). `rewrite (inv (fst res)) as (inv var_b)` before the `unfold` fixes it. | `test/pulse_facts/MailboxFacts.fst:func_W_Sum`, `func_W_Drain`, `use_after_post` (fails at the write), verified. The same pipeline over `test/shared_pool`'s pool was verified by hand. |
-| F99 | **Folding a predicate over a duplicable handle copies the handle, and a shared handle left at a block's end is dropped without being asked.** With `class_C__shared x r` in the context, `fold (exists* r. class_C__shared x r)` succeeds and the context still holds `class_C__shared x r`: the prover uses the `duplicable` instance instead of consuming the resource. So a `post_without_lend` negative (post the handle, then call a method) cannot fail, and `w.Post(x)` needs no `dup` of its own. Separately, a function or a loop body that ends holding `class_C__shared x r` verifies with no `drop_`, while one ending with `exists* p. B.pts_to b #p v` fails (Error 228). | `test/pulse_facts/MailboxValFacts.fst:func_W_Run`, `post_keeps_handle`, verified. The drop was probed in scratch files (`drop_shared` verified, `drop_box_frac` failed); the emitted `test/mailbox_actors` `Watchers.Raise` depends on it. |
+| F99 | **Folding a predicate over a duplicable handle copies the handle, and a shared handle left at a block's end is dropped without being asked.** With `class_C__shared x r` in the context, `fold (exists* r. class_C__shared x r)` succeeds and the context still holds `class_C__shared x r`: the prover uses the `duplicable` instance instead of consuming the resource. So a `post_without_lend` negative (post the handle, then call a method) cannot fail, and `w.Post(x)` needs no `dup` of its own. Separately, a function or a loop body that ends holding `class_C__shared x r` verifies with no `drop_`, while one ending with `exists* p. B.pts_to b #p v` fails (Error 228). The emitter does not rely on the second: R36.5 drops a tail block's locals explicitly. | `test/pulse_facts/MailboxValFacts.fst:func_W_Run`, `post_keeps_handle`, verified. The drop was probed in scratch files (`drop_shared` verified, `drop_box_frac` failed). |
+| F100 | **An owned object's whole invariant is a sendable message, found by `solve`.** For R3.9's `class_C__inv x #p m` (one `B.pts_to` and a `pure`), `is_send (exists* m. class_C__inv x #1.0R m)` is proved by `FStar.Tactics.Typeclasses.solve`, through the definition. After `fold; MB.post`, a call on the object fails at the call (`Cannot prove: class_C__inv var_c _`), and folding the message from a half (`class_C__inv x #0.5R m`) fails at the fold. A receiver that opens the message can call a method requiring `class_C__inv var_c #p pre`, and knows the model's refinement. | `test/pulse_facts/MailboxIsoFacts.fst:func_W_Read`, `func_W_Send`, negatives `use_after_post`, `post_shared_half`, verified; `test/mailbox_actors:Packers`. |
 
 F1 and F8 together **retire** the plan's original top risk: no `cont`-flag rotation and no
 auto-generated short-circuit invariants are needed. F2 introduces a new obligation
@@ -11211,16 +11212,19 @@ holds (`var b = a[i]; a[i][0] = 1;`) fails for the same reason: the slot is a ho
 
 **Status: implemented** (R36.1–R36.7). The acceptance test is `test/mailbox_actors`: an actor
 fed by a thread and its creator, a pipeline that hands buffers rented from a shared pool
-to a worker, a variant with two producers and a receive loop left by `break`, and a shared
-object posted to an actor while its sender keeps using it (R36.4). There
-are three `test/pulse_refusals` cases (`Mailbox*`: a post after completion, a completion
-while the writer is lent, a buffer written after it was posted) and six `test/diagnostics`
+to a worker, a variant with two producers and a receive loop left by `break`, a shared
+object posted to an actor while its sender keeps using it, and owned objects handed over to
+an actor (R36.4). There
+are four `test/pulse_refusals` cases (`Mailbox*`: a post after completion, a completion
+while the writer is lent, a buffer written after it was posted, an object called after it
+was posted) and six `test/diagnostics`
 cases (PALCS0760–0763). `test/pulse_facts/MailboxFacts.fst` is the
 hand-executed image of R36.1–R36.7 (F97, F98): an actor that drains its mailbox into an
 array it owns, a thread that posts to it while its creator posts too, and a creator that
 joins the poster, completes the mailbox and joins the actor. Its two negatives fail at the
 intended step. `test/pulse_facts/MailboxValFacts.fst` is the image of a shared-object
-message (F99). This section preceded the emitter, per §0 rule 1.
+message (F99), and `MailboxIsoFacts.fst` of an owned one (F100). This section preceded
+the emitter, per §0 rule 1.
 
 Scope: **one-to-one and many-to-one message passing between threads**, with ownership
 moving with each message. A message that owns an array is handed over without a copy, and
@@ -11321,6 +11325,7 @@ The message type decides what a message carries:
 | a primitive, an enum | `MB.msg_value x` = `emp` | a value: nothing to own |
 | `U[]`, `U` a value type | `MB.msg_array x` = `exists* s. A.pts_to x s` | owned outright: `iso` |
 | `C`, a shared class (R34.3) | `class_C__message x` = `exists* r. class_C__shared x r` | a copy of the handle: `val` |
+| `C`, a sealed `[Model]` class | `class_C__message x` = `exists* m. class_C__inv x #1.0R m` | owned outright: `iso` |
 
 Any other `T` is **PALCS0762** for now (R36.8). Whether `T` has a predicate is decided in
 one place, `IrMailboxType.Sendable` (§0 rule 3a); a class is asked about by its symbol,
@@ -11338,7 +11343,27 @@ which takes the object's lock, and it knows the frozen conjuncts. It knows nothi
 guarded state, and needs to know nothing: every thread holding the object agrees only on
 what the lock guarantees. Each shared class emits its message predicate and its `is_send`
 instance after the handle's. The `is_send` instance is proved, not assumed. A receive's
-default for a class is `B.null`, read by no code, because the loop breaks. `Post` spends `⟦inv_T⟧ x`. For an array
+default for a class is `B.null`, read by no code, because the loop breaks.
+
+**An owned object is posted the way an array is.** The message is the whole invariant at
+full permission, so `Post(c)` consumes `c` as `[Consumes]` does (R4.9c): its local stops
+owning it, and a later `c.Size()` fails in Pulse for want of `class_C__inv var_c _`
+(`test/pulse_refusals` `MailboxObjectAfterPost`). An object held at a share cannot be
+posted: the fold fails (F100). The receiver owns the object as it owns a constructor's
+result (R3.8), at a model it knows only through the model type's refinement, so it can call
+any method whose precondition the refinement implies. The class must be sealed, not
+generic, derive from nothing, have a `[Model]`, and not be a region class (§27), a
+`[Plain]` class (§12) or one holding its own type (§10). Those have other representations,
+and the rule here is about R3.9's flat invariant. An unsealed class's object may be of a
+subclass whose invariant is not the class's. The test is `WellKnown.IsOwnedMessageClass`.
+
+Unlike a shared class, an owned class emits its message predicate only if some mailbox
+carries it. The predicate's `is_send` instance is found by `solve` from the parts of the
+invariant, which every shared class has (its handle is proved sendable already, R34.6) and
+an owned class need not have: a field of an opaque SDK type has no instance. Emitting it
+for every class would make every class's module depend on that search. A mailbox type is
+written only at a creation or as an endpoint parameter (R36.2), so those are where the
+emitter looks (`PulseEmitter.MessageClassesOf`). `Post` spends `⟦inv_T⟧ x`. For an array
 this is the whole of its ownership, so `Post(b)` consumes `b` as `[Consumes]` does (R4.9c),
 and a later `b[0]` fails in Pulse for want of `A.pts_to b`. Its contents travel with it but
 are not known to the receiver, which knows only that it owns some array. A message
@@ -11369,10 +11394,14 @@ is opened. Pulse finds an array's `A.pts_to` by the array's name, and after
 `let var_m = fst res` the context still says `fst res`. The `rewrite` holds by the `let`.
 Apart from that rewrite, this is the shape pal-go's emitter gives `v, ok := <-ch`. A `break` in `S` leaves the loop as R5.10
 says. A message received and not consumed is dropped at the end of `S` like any local.
-When `S` is the loop body's tail, the emitter's tail form (`UnitTail`) emits no `drop_`,
-and a shared object's handle is dropped by Pulse itself (F99). Pulse's logic is affine,
-so the implicit drop is sound; the translation relies on it here as it relies on any
-prover step it does not spell out.
+`S` is the loop body's tail, and a block in tail position is not closed the way other
+blocks are: its last statement is the path's value. So the locals a tail block declares are
+dropped where each of its paths ends, before that path's epilogue, and restored for the next
+arm of an enclosing `if` (`CodeEmitter.DroppingFrom`). Before mailboxes no tail block held a
+local that needed this. A shared handle would have been dropped by Pulse itself (F99), and
+an owned object fails without it (Error 228, "Leftover resources"). A tail that drops nothing
+is emitted byte-for-byte as before. Every test, example and sample was translated with and
+without the change and compared.
 
 ### R36.6 Threads, and completion
 
@@ -11419,6 +11448,7 @@ a loop containing one has no measure. Deadlock is not ruled out:
 * **Free `tag` references** (shutdown model (c)): a duplicable writer whose `Post` returns
   `false` once completed. It needs a `send` that does not require `chan_open`. Endpoints
   in fields and in messages, which request/reply needs, wait on it.
-* Messages of owned class type (`exists* m. class_C__inv x m`), consumed by `Post` as an
-  array is, and message predicates stated by the user. Shared class messages are R36.4.
+* Message predicates stated by the user, so that a receiver knows something of the
+  message's model or contents. Messages of generic, unsealed, region or `[Plain]` classes,
+  of structs, and of jagged arrays.
 * Capacity 0 (rendezvous), and receiving from several mailboxes at once.

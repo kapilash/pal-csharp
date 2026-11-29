@@ -113,8 +113,9 @@ public sealed partial class StmtLowerer
         if (known.MapType(type) is { } message && known.SendableMessage(type, message)) return message;
         diagnostics.Error("PALCS0762", loc,
             $"A mailbox of `{type}` has no message rule. A message is a value of a primitive type, which " +
-            "carries nothing, an array of one, which the receiver then owns outright, or a shared " +
-            "object, of which the receiver gets a copy (doc/translation.md R36.4).");
+            "carries nothing, an array of one or a sealed `[Model]` object, which the receiver then " +
+            "owns outright, or a shared object, of which the receiver gets a copy " +
+            "(doc/translation.md R36.4).");
         return null;
     }
 

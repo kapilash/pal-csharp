@@ -369,6 +369,25 @@ public sealed class PulseEmitter(DiagnosticBag diagnostics)
                    .Any(e => e is IrReceive || e is IrCall c && blocking(c.Callee));
     }
 
+    /// <summary>
+    /// R36.4. The owned classes some mailbox carries. Only these emit a message predicate:
+    /// its <c>is_send</c> instance is proved from the invariant's parts, which not every
+    /// owned class has instances for. A mailbox type is written only at a creation or as an
+    /// endpoint parameter (R36.2), so those are all the places to look.
+    /// </summary>
+    private ImmutableHashSet<string> MessageClassesOf(IrProgram program)
+    {
+        var methods = program.Declarations.OfType<IrMethod>().ToList();
+        var messages = methods.SelectMany(m => m.Parameters).Select(p => p.Type).OfType<IrMailboxType>().Select(t => t.Message)
+            .Concat(methods.Where(m => m.Body is not null).SelectMany(m => Passes.Check.Statements(m.Body!))
+                .OfType<IrMailboxCreate>().Select(c => c.Message));
+        return [.. messages.OfType<IrClassType>().Select(k => k.Name)
+            .Where(n => _classes.TryGetValue(n, out var c) && !c.IsShared)];
+    }
+
+    /// <summary>R36.4. See <see cref="MessageClassesOf"/>.</summary>
+    internal static ImmutableHashSet<string> MessageClasses { get; private set; } = [];
+
     /// <summary>R34.9. Whether a statement of a program already analysed may block.</summary>
     public static bool MayBlock(IrStmt stmt) => MayBlock(stmt, Blocking.Contains);
 
@@ -378,6 +397,7 @@ public sealed class PulseEmitter(DiagnosticBag diagnostics)
         _classes = program.Declarations.OfType<IrClass>()
             .GroupBy(c => c.Name).ToDictionary(g => g.Key, g => g.First());
         SharedClasses = [.. _classes.Values.Where(c => c.IsShared).Select(c => c.Name)];
+        MessageClasses = MessageClassesOf(program);
         Blocking = BlockingMethods(program);
         ThreadBodies = [.. program.Declarations.OfType<IrMethod>().Where(m => m.Body is not null)
             .SelectMany(m => Passes.Check.Statements(m.Body!)).OfType<IrThreadOp>().Select(t => t.Body.Callee)];
@@ -555,6 +575,8 @@ public sealed class PulseEmitter(DiagnosticBag diagnostics)
                     new Provenance(Names.ClassModelPred(cl.Name), decl.Loc),
                     new Provenance(Names.ClassModel(cl.Name), decl.Loc),
                     new Provenance(Names.ClassInv(cl.Name), decl.Loc),
+                    // R36.4. A class some mailbox carries.
+                    .. (MessageClasses.Contains(cl.Name) ? [new Provenance(Names.ClassMessage(cl.Name), decl.Loc)] : Array.Empty<Provenance>()),
                     // R3.10d's three lemmas. Their span is the class declaration: they
                     // exist because the class does, and there is nothing else in the C#
                     // for them to point at.
@@ -1983,6 +2005,19 @@ public sealed class PulseEmitter(DiagnosticBag diagnostics)
         {
             sb.Append(_hierarchy.EmitLeafView(c, parent));
             sb.Append(_hierarchy.EmitLeafShareGather(c, parent));
+        }
+
+        // R36.4. An owned object as a message: the whole of it, at some model. Posting it
+        // spends the invariant, so the sender owns nothing of it afterwards (F100).
+        if (MessageClasses.Contains(c.Name))
+        {
+            var message = Names.ClassMessage(c.Name);
+            sb.AppendLine();
+            sb.AppendLine($"let {message} (x: {Names.ClassType(c.Name)}) : slprop =");
+            sb.AppendLine($"  exists* (m: {Names.ClassModel(c.Name)}). {Names.ClassInv(c.Name)} x #1.0R m");
+            sb.AppendLine();
+            sb.AppendLine($"instance is_send_{message} (x: {Names.ClassType(c.Name)}) : is_send ({message} x) =");
+            sb.AppendLine("  FStar.Tactics.Typeclasses.solve");
         }
 
         return new EmittedModule(Names.ClassModule(c.Name), sb.ToString());

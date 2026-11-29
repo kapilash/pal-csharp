@@ -594,10 +594,23 @@ public sealed class WellKnown
 
     /// <summary>
     /// R36.4. Whether <paramref name="message"/>, the translation of <paramref name="type"/>,
-    /// has a message predicate. A class is shared when its symbol says so (R34.3).
+    /// has a message predicate. A class has one when its symbol says it is shared (R34.3) or
+    /// an owned object with one flat invariant (<see cref="IsOwnedMessageClass"/>).
     /// </summary>
     public bool SendableMessage(ITypeSymbol type, IrType message) =>
-        IrMailboxType.Sendable(message, _ => type is INamedTypeSymbol named && IsSharedClass(named));
+        IrMailboxType.Sendable(message, _ => type is INamedTypeSymbol named && (IsSharedClass(named) || IsOwnedMessageClass(named)));
+
+    /// <summary>
+    /// R36.4. An owned class whose objects may be messages: sealed, not generic, deriving from
+    /// nothing, with a <c>[Model]</c>, and translated by R3.9's flat invariant
+    /// <c>class_C__inv x #p m</c>. A region class, a <c>[Plain]</c> class and a class
+    /// holding its own type (§10) have other representations, and no message rule yet.
+    /// </summary>
+    public bool IsOwnedMessageClass(INamedTypeSymbol type) =>
+        type is { IsSealed: true, IsGenericType: false, BaseType.SpecialType: SpecialType.System_Object } &&
+        HasModel(type) && !IsRegionClass(type) && !IsPlainLike(type) && !IsSharedClass(type) &&
+        !type.GetMembers().OfType<IFieldSymbol>().Any(f => !f.IsStatic &&
+            SymbolEqualityComparer.Default.Equals(f.Type.OriginalDefinition, type.OriginalDefinition));
 
     /// <summary>R36.2. Either endpoint of a mailbox.</summary>
     public static bool IsEndpoint(ITypeSymbol? t) => IsMailboxWriter(t) || IsMailboxReader(t);

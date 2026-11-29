@@ -1,9 +1,9 @@
 // EXPECT: PALCS0762
-// R36.4. A message is a value, an array of values or a shared object. An owned object would
-// need its invariant carried with it, which is not yet a message rule.
+// R36.4. A message is a value, an array of values, a shared object or a sealed `[Model]`
+// object. An unsealed class's objects may be of a subclass, whose invariant is not the class's.
 using PalLang;
 
-public sealed class Parcel
+public class Parcel
 {
     private int _weight;
     [Model] private SpecInt Weight => _weight;

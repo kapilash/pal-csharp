@@ -105,14 +105,15 @@ public sealed record IrMailboxType(IrType Message, bool IsWriter) : IrType
 
     /// <summary>
     /// R36.4. Whether a message of this type has a predicate: a value carries nothing, an
-    /// array of values is owned outright, and a shared object is a copy of its handle.
-    /// The one place this is decided (§0 rule 3a). Whether a class is shared is the
-    /// caller's to say, because the IR type names the class and does not describe it.
+    /// array of values is owned outright, a shared object is a copy of its handle, and an
+    /// owned object is owned outright. The one place this is decided (§0 rule 3a). Whether
+    /// a class is one of the two kinds is the caller's to say, because the IR type names
+    /// the class and does not describe it.
     /// </summary>
-    public static bool Sendable(IrType message, Func<IrClassType, bool> isShared) => message switch
+    public static bool Sendable(IrType message, Func<IrClassType, bool> isMessageClass) => message switch
     {
         IrArrayType { IsJagged: false, Element: var e } => IsValue(e),
-        IrClassType { Nullable: false } k => isShared(k),
+        IrClassType { Nullable: false } k => isMessageClass(k),
         _ => IsValue(message),
     };
 
