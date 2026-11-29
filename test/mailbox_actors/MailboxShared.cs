@@ -1,7 +1,7 @@
 using PalLang;
 using System.Threading;
 
-// doc/translation.md R36.4: a shared object as a message, Pony's `val`. Posting it copies
+// doc/translation.md R36.4: a shared object as a message (shared, not Pony's val). Posting copies
 // the reference, as passing it to a method does: the sender keeps using the object, and
 // every receiver may call its methods, each under the object's own lock.
 [Invariant("0 <= _level && _level <= _ceiling")]

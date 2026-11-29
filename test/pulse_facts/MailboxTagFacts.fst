@@ -125,3 +125,44 @@ fn use_after_tag_post (var_to: MB.mailbox (array U8.t))
   A.write var_b 0l 1uy;
   admit ()
 }
+
+(*  if (to.Post(b)) { } else { if (b.Length > 0) b[0] = 1; }
+    An owned message posted through a tag in an `if` condition is the `else` arm's again:
+    the conditional `post_tag` leaves is reduced by the branch on its flag (F101). *)
+divergent
+fn reclaim (var_to: MB.mailbox (array U8.t))
+  requires MB.tag var_to (MB.msg_array #U8.t)
+  ensures  MB.tag var_to (MB.msg_array #U8.t)
+{
+  let var_b = alloc 4l 0uy;
+  fold (MB.msg_array var_b);
+  let t0 = MB.post_tag var_to var_b;
+  if (t0) {
+    ()
+  } else {
+    unfold (MB.msg_array var_b);
+    with s. assert (A.pts_to var_b s);
+    let n = A.length_i32 var_b;
+    if (I32.lt 0l n) { A.write var_b 0l 1uy; };
+    with s'. assert (A.pts_to var_b s');
+    drop_ (A.pts_to var_b s');
+  }
+}
+
+(* In the arm where the post succeeded the message is gone. *)
+[@@expect_failure]
+divergent
+fn reclaim_wrong_arm (var_to: MB.mailbox (array U8.t))
+  requires MB.tag var_to (MB.msg_array #U8.t)
+  ensures  MB.tag var_to (MB.msg_array #U8.t)
+{
+  let var_b = alloc 4l 0uy;
+  fold (MB.msg_array var_b);
+  let t0 = MB.post_tag var_to var_b;
+  if (t0) {
+    unfold (MB.msg_array var_b);
+    admit ()
+  } else {
+    admit ()
+  }
+}

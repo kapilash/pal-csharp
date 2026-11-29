@@ -106,6 +106,55 @@ public sealed partial class StmtLowerer
         }, loc);
     }
 
+    /// <summary>
+    /// R36.9. <c>if (tag.Post(m)) A else B</c>, or <c>if (!tag.Post(m)) B else A</c>, where
+    /// the message is owned (an array, or an owned object): <c>A</c> runs where it was posted,
+    /// and <c>B</c> where the mailbox was complete and handed it back, so <c>B</c> owns
+    /// <c>m</c> again. Null for any other <c>if</c>, including one posting a value or a shared
+    /// object, which loses nothing and takes the ordinary path.
+    /// </summary>
+    private IrStmt? ReclaimingIf(IfStatementSyntax node, IrLoc loc)
+    {
+        var negated = node.Condition is PrefixUnaryExpressionSyntax { RawKind: (int)Microsoft.CodeAnalysis.CSharp.SyntaxKind.LogicalNotExpression };
+        var test = node.Condition is PrefixUnaryExpressionSyntax { Operand: var operand } && negated ? operand : node.Condition;
+        while (test is ParenthesizedExpressionSyntax p) test = p.Expression;
+        if (test is not InvocationExpressionSyntax
+            {
+                Expression: MemberAccessExpressionSyntax { Expression: var receiver },
+                ArgumentList.Arguments: [var argument],
+            } call ||
+            model.GetSymbolInfo(call).Symbol is not IMethodSymbol { Name: "Post" } post ||
+            !WellKnown.IsMailboxTag(post.ContainingType) ||
+            !OwnedMessage(post.ContainingType.TypeArguments[0]))
+            return null;
+        if (!IsEndpointName(receiver) || argument.Expression is not IdentifierNameSyntax named ||
+            model.GetSymbolInfo(named).Symbol is not (ILocalSymbol or IParameterSymbol))
+        {
+            LossyPost(diagnostics, loc);
+            return Nothing(loc);
+        }
+        var posted = new IrTagPost(loc, _code.Lower(receiver), _code.Lower(named)) { Type = IrPrim.Bool, Keeps = true };
+        var (taken, handedBack) = negated ? (node.Else?.Statement, node.Statement) : (node.Statement, node.Else?.Statement);
+        IrStmt Arm(StatementSyntax? s) => s is null ? new IrBlock(loc, []) : Lower(s);
+        var back = Arm(handedBack);
+        var reclaimed = new IrBlock(back.Loc,
+            [new IrReclaim(loc, named.Identifier.ValueText), .. back is IrBlock b ? b.Statements : [back]]);
+        return new IrIf(loc, posted, Arm(taken), reclaimed);
+    }
+
+    /// <summary>R36.9. A message type a failed post would lose: an array, or an owned object.</summary>
+    private bool OwnedMessage(ITypeSymbol type) =>
+        known.MapType(type) is IrArrayType or IrClassType && !(type is INamedTypeSymbol n && known.IsSharedClass(n));
+
+    /// <summary>R36.9. PALCS0765: an owned message posted through a tag where a failure would lose it.</summary>
+    internal static void LossyPost(Pal.Compiler.Diagnostics.DiagnosticBag diagnostics, IrLoc loc) =>
+        diagnostics.Error("PALCS0765", loc,
+            "An owned message (an array or an owned object) is posted through a tag only as " +
+            "`if (tag.Post(m)) { … } else { … }` (or `if (!tag.Post(m))`), with `m` a local or a parameter. " +
+            "A tag's post fails once the mailbox is complete, and then the message is handed back: the " +
+            "arm where it failed owns `m` again. Anywhere else the message would be silently discarded " +
+            "(doc/translation.md R36.9).");
+
     /// <summary>R36.2. An endpoint is named by a local or a parameter.</summary>
     private bool IsEndpointName(ExpressionSyntax e) =>
         e is IdentifierNameSyntax && model.GetSymbolInfo(e).Symbol is ILocalSymbol or IParameterSymbol;

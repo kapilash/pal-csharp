@@ -2532,6 +2532,14 @@ public sealed class CodeEmitter(
                 _objectLocals.RemoveAll(l => l.Kind == SlotKind.Endpoint && l.Name == cw.Name);
                 return;
 
+            // R36.9. The arm where a tag's post failed: Pulse has reduced `if ok then emp else
+            // inv m` to `inv m` on the branch, and the message is opened and owned again, for
+            // the arm's scope (F101).
+            case IrReclaim rc when _slots.TryGetValue(rc.Message, out var back):
+                Line($"unfold ({Types.MessageInv(back.Type)} {back.Binder});");
+                _objectLocals.Add(back);
+                return;
+
             // R36.9. `var tag = writer.Tag();`: the tag is the mailbox, found at the local's name.
             case IrLocalDecl { Init: IrTagOf to } td when Endpoint(to.Writer) is { } tw:
             {
@@ -5082,7 +5090,7 @@ public sealed class CodeEmitter(
                 var ok = Fresh();
                 Line($"fold ({inv} {message});");
                 Line($"let {ok} = MB.post_tag {tg.Binder} {message};");
-                Line($"MB.unsent {ok} {message};");
+                if (!tp.Keeps) Line($"MB.unsent {ok} {message};");
                 return ok;
             }
 

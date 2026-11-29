@@ -200,7 +200,7 @@ with the master of nightly-2026-10-31, with Z3 5.3.0. That build's installed
 | F98 | **A conditional resource is reduced inside the branch on its condition, but a received array must be renamed before use.** After `let res = MB.receive …`, the context holds `if snd res then inv (fst res) else emp`. In `if (snd res) { … }`, the conditional is reduced to `inv (fst res)` with no rewrite, and the `else` arm has nothing to give back. pal-go relies on the same reduction after `recv_ok`. After `let var_b = fst res`, the array is still owned as `A.pts_to (fst res) _`, and `A.pts_to var_b _` is not found (Error 228). `rewrite (inv (fst res)) as (inv var_b)` before the `unfold` fixes it. | `test/pulse_facts/MailboxFacts.fst:func_W_Sum`, `func_W_Drain`, `use_after_post` (fails at the write), verified. The same pipeline over `test/shared_pool`'s pool was verified by hand. |
 | F99 | **Folding a predicate over a duplicable handle copies the handle, and a shared handle left at a block's end is dropped without being asked.** With `class_C__shared x r` in the context, `fold (exists* r. class_C__shared x r)` succeeds and the context still holds `class_C__shared x r`: the prover uses the `duplicable` instance instead of consuming the resource. So a `post_without_lend` negative (post the handle, then call a method) cannot fail, and `w.Post(x)` needs no `dup` of its own. Separately, a function or a loop body that ends holding `class_C__shared x r` verifies with no `drop_`, while one ending with `exists* p. B.pts_to b #p v` fails (Error 228). The emitter does not rely on the second: R36.5 drops a tail block's locals explicitly. | `test/pulse_facts/MailboxValFacts.fst:func_W_Run`, `post_keeps_handle`, verified. The drop was probed in scratch files (`drop_shared` verified, `drop_box_frac` failed). |
 | F100 | **An owned object's whole invariant is a sendable message, found by `solve`.** For R3.9's `class_C__inv x #p m` (one `B.pts_to` and a `pure`), `is_send (exists* m. class_C__inv x #1.0R m)` is proved by `FStar.Tactics.Typeclasses.solve`, through the definition. After `fold; MB.post`, a call on the object fails at the call (`Cannot prove: class_C__inv var_c _`), and folding the message from a half (`class_C__inv x #0.5R m`) fails at the fold. A receiver that opens the message can call a method requiring `class_C__inv var_c #p pre`, and knows the model's refinement. | `test/pulse_facts/MailboxIsoFacts.fst:func_W_Read`, `func_W_Send`, negatives `use_after_post`, `post_shared_half`, verified; `test/mailbox_actors:Packers`. |
-| F101 | **A tag is a shared handle: copied into threads, never counted, and told of completion.** With `tag g inv = exists* p. chan_live g #p inv ** pure (capacity g > 0)`, `dup` by a `duplicable` instance (`C.share`) copies a tag into two threads at `__start` with R34.10's wrappers unchanged. The creator `complete`s while both still run, and joins them afterwards. `post_tag` over `C.send_ok` returns a bool with `if ok then emp else inv x`, and `MB.unsent` drops the conditional. Completing with a tag fails (`Cannot prove: MB.writer var_tag _`), and writing an array after a tag posted it fails (`Cannot prove: A.pts_to var_b _`). | `test/pulse_facts/MailboxTagFacts.fst:func_W_Run`, `func_W_Offer`, negatives `complete_by_tag`, `use_after_tag_post`, verified. pulse-conc `test/ChanClient.fst:send_ok_after_close`, `send_ok_ignored` (fails), verified. |
+| F101 | **A tag is a shared handle: copied into threads, never counted, and told of completion.** With `tag g inv = exists* p. chan_live g #p inv ** pure (capacity g > 0)`, `dup` by a `duplicable` instance (`C.share`) copies a tag into two threads at `__start` with R34.10's wrappers unchanged. The creator `complete`s while both still run, and joins them afterwards. `post_tag` over `C.send_ok` returns a bool with `if ok then emp else inv x`, and `MB.unsent` drops the conditional. Completing with a tag fails (`Cannot prove: MB.writer var_tag _`), and writing an array after a tag posted it fails (`Cannot prove: A.pts_to var_b _`). Without `unsent`, `if (t0) { … } else { unfold (msg_array var_b); … }` verifies: the conditional is reduced on both branches, and opening the message in the `then` branch fails (`Cannot prove: MB.msg_array var_b`). | `test/pulse_facts/MailboxTagFacts.fst:func_W_Run`, `func_W_Offer`, `reclaim`, negatives `complete_by_tag`, `use_after_tag_post`, `reclaim_wrong_arm`, verified. pulse-conc `test/ChanClient.fst:send_ok_after_close`, `send_ok_ignored` (fails), verified. |
 
 F1 and F8 together **retire** the plan's original top risk: no `cont`-flag rotation and no
 auto-generated short-circuit invariants are needed. F2 introduces a new obligation
@@ -11333,7 +11333,7 @@ The message type decides what a message carries:
 |---|---|---|
 | a primitive, an enum | `MB.msg_value x` = `emp` | a value: nothing to own |
 | `U[]`, `U` a value type | `MB.msg_array x` = `exists* s. A.pts_to x s` | owned outright: `iso` |
-| `C`, a shared class (R34.3) | `class_C__message x` = `exists* r. class_C__shared x r` | a copy of the handle: `val` |
+| `C`, a shared class (R34.3) | `class_C__message x` = `exists* r. class_C__shared x r` | a copy of the handle: shared |
 | `C`, a sealed `[Model]` class | `class_C__message x` = `exists* m. class_C__inv x #1.0R m` | owned outright: `iso` |
 
 Any other `T` is **PALCS0762** for now (R36.8). Whether `T` has a predicate is decided in
@@ -11351,7 +11351,14 @@ gets "some" handle, the shape a constructor's result has (R34.8), and binds it t
 which takes the object's lock, and it knows the frozen conjuncts. It knows nothing of the
 guarded state, and needs to know nothing: every thread holding the object agrees only on
 what the lock guarantees. Each shared class emits its message predicate and its `is_send`
-instance after the handle's. The `is_send` instance is proved, not assumed. A receive's
+instance after the handle's.
+
+This is **not Pony's `val`**, though the table's third column borrows Pony's other words.
+A `val` is deeply immutable, and read by any number of threads with no synchronization at
+all. A shared object synchronizes internally: every call that touches guarded state takes
+the object's lock. Only its frozen record is a `val` (R34.4). A message that is a `val`
+proper, a record of init-only properties or an `ImmutableArray<T>` held as a persistent
+read-only resource, is an open item (R36.8). The `is_send` instance is proved, not assumed. A receive's
 default for a class is `B.null`, read by no code, because the loop breaks.
 
 **An owned object is posted the way an array is.** The message is the whole invariant at
@@ -11456,6 +11463,9 @@ a loop containing one has no measure. Deadlock is not ruled out:
 
 * Tags in fields, in messages and as results (request/reply: a message carrying the tag
   to answer on). A tag is duplicable and sendable, so each is a resource rule away.
+* `val` messages proper: deeply immutable values (records with init-only properties,
+  `ImmutableArray<T>`), held as a persistent read-only resource, which readers use with no
+  lock (R36.4 says why a shared object is not one).
 * Message predicates stated by the user, so that a receiver knows something of the
   message's model or contents. Messages of generic, unsealed, region or `[Plain]` classes,
   of structs, and of jagged arrays.
@@ -11488,14 +11498,34 @@ writer's `chan_open`, and a tag holds none of it.
 
 `Post` is `MB.post_tag`, over pulse-conc's `C.send_ok`. That sends with `chan_live` alone on
 a buffered channel. It blocks while the channel is full and open, and returns `false`,
-handing `inv x` back, once it is closed. The C# message local is consumed either way: what
-is handed back is dropped at once (`MB.unsent`), because C# names it by the same local and
-cannot tell which case it is in. A sender that wants it back after a `false` posts a copy.
+handing `inv x` back, once it is closed. What happens to what is handed back depends on
+whether losing it loses anything.
+
+**A value or a shared object** loses nothing: it is dropped at once (`MB.unsent`), and the
+three forms below are all allowed.
 
 ```fstar
 (* bool ok = tag.Post(x); *)
 fold (⟦inv_T⟧ x); let t0 = MB.post_tag var_tag x; MB.unsent t0 x; let mut var_ok = t0;
 ```
+
+**An owned message** (an array, or an owned object) would be silently discarded, which a
+verified program should not be able to write. So it is posted only as
+`if (tag.Post(m)) A else B` or `if (!tag.Post(m)) B else A`, with `m` a local or a
+parameter, and `B`, the arm where the post failed, owns `m` again:
+
+```fstar
+fold (⟦inv_T⟧ var_m); let t0 = MB.post_tag var_tag var_m;
+if (t0) { ⟦A⟧ }                                    (* the conditional is `emp` here    *)
+else    { unfold (⟦inv_T⟧ var_m); ⟦B⟧ }            (* and `inv var_m` here (F101)      *)
+```
+
+Pulse reduces `if t0 then emp else inv var_m` on each branch of `if (t0)`, as it does for a
+receive (F98). The message's local is owned for `B`'s scope and dropped at its end, so after
+the `if` neither arm owns it. In `B` it is known as a receiver would know it (R36.4): owned,
+its contents (and an array's length) unknown. Writing `m` in `A` fails in Pulse
+(`test/pulse_refusals` `MailboxTagUseAfterPost`), and any other form of posting an owned
+message through a tag is **PALCS0765**. A writer's `Post` is unaffected: it cannot fail.
 
 `outbox.Tag()` is `let var_tag = MB.tag_of var_outbox`. `tag_of` returns the mailbox itself
 and a tag of it, so the tag is found at the local's name. For this, the writer's share of
@@ -11510,6 +11540,6 @@ itself stays scoped (R36.6): passing the writer is still a split. Model (a) rema
 that must know every post was accepted.
 
 The forms are the three above: a local's initializer, an `if` condition and an expression
-statement. A tag's `Post` anywhere else, and `Tag()` anywhere but a local's initializer, is
-**PALCS0764**. A tag in a field, a result, an array or a message is PALCS0763, as any
+statement, and for an owned message only the `if`. A tag's `Post` anywhere else, and `Tag()`
+anywhere but a local's initializer, is **PALCS0764**. A tag in a field, a result, an array or a message is PALCS0763, as any
 endpoint is (R36.8). The probe is `test/pulse_facts/MailboxTagFacts.fst` (F101).

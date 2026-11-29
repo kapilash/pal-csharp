@@ -307,7 +307,15 @@ public sealed record IrReceived(IrLoc Loc, IrType Message) : IrExpr(Loc);
 /// R36.9. <c>tag.Post(message)</c>: whether it was posted. It stands only as a local's
 /// initializer, an <c>if</c> condition or an expression statement.
 /// </summary>
-public sealed record IrTagPost(IrLoc Loc, IrExpr Tag, IrExpr Message) : IrExpr(Loc);
+public sealed record IrTagPost(IrLoc Loc, IrExpr Tag, IrExpr Message) : IrExpr(Loc)
+{
+    /// <summary>
+    /// R36.9. An owned message posted in an <c>if</c> condition: what a complete mailbox
+    /// hands back is kept for the arm where the post failed, which begins with
+    /// <see cref="IrReclaim"/>, rather than dropped.
+    /// </summary>
+    public bool Keeps { get; init; }
+}
 
 /// <summary>R36.9. <c>writer.Tag()</c>, the initializer of a tag local.</summary>
 public sealed record IrTagOf(IrLoc Loc, IrExpr Writer) : IrExpr(Loc);
@@ -825,6 +833,12 @@ public sealed record IrThreadOp(IrLoc Loc, ThreadOpKind Kind, string Thread, IrC
 
 /// <summary>R36.2. <c>var (writer, reader) = Mailbox.Create&lt;T&gt;(capacity);</c></summary>
 public sealed record IrMailboxCreate(IrLoc Loc, string Writer, string Reader, IrType Message, IrExpr Capacity) : IrStmt(Loc);
+
+/// <summary>
+/// R36.9. The first statement of the arm where a tag's post of an owned message failed:
+/// the message, named by <paramref name="Message"/>'s local, is the arm's again.
+/// </summary>
+public sealed record IrReclaim(IrLoc Loc, string Message) : IrStmt(Loc);
 
 /// <summary>R36.5. <c>writer.Post(message);</c></summary>
 public sealed record IrPost(IrLoc Loc, IrExpr Writer, IrExpr Message) : IrStmt(Loc);

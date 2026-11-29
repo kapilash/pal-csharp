@@ -1,7 +1,7 @@
 module MailboxValFacts
 #lang-pulse
 
-(* F99 (doc/translation.md R36.4): a shared object as a mailbox message, Pony's `val`.
+(* F99 (doc/translation.md R36.4): a shared object as a mailbox message (not Pony's `val`).
    Posting a shared object is a C# reference copy, so it is R34.6's `dup`: the sender keeps
    its handle and the message carries another. The `dup` needs no step of its own: folding
    the message predicate copies the handle, because it is duplicable. The receiver gets "some" handle, the same

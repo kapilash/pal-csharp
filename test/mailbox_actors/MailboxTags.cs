@@ -26,11 +26,28 @@ public static class Offers
         return taken;
     }
 
-    // R36.9: an array posted through a tag is the receiver's, or dropped.
-    public static void Hand(MailboxTag<byte[]> to)
+    // R36.9: an array posted through a tag is the receiver's; if the mailbox was complete,
+    // it is handed back to the arm where the post failed.
+    public static int Hand(MailboxTag<byte[]> to)
     {
         var b = new byte[8];
-        to.Post(b);
+        int kept = 0;
+        if (!to.Post(b))
+        {
+            // Handed back, it is known as a receiver knows it: owned, contents unknown.
+            if (b.Length > 0) b[0] = 1;
+            kept = b.Length;
+        }
+        return kept;
+    }
+
+    // R36.9: so is an owned object, in either arm order.
+    public static int Pack(MailboxTag<Crate> to)
+    {
+        var c = new Crate();
+        int left = 0;
+        if (to.Post(c)) { left = 0; } else { left = c.Count(); }
+        return left;
     }
 
     public static void Sink(MailboxReader<byte[]> inbox)

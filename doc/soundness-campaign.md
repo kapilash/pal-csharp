@@ -152,6 +152,11 @@ Removing the length axioms does not make the entire translation axiom-free:
 - Decimal and opaque object/type/null/identity bindings are not executable
   implementations of the full CLR behavior. The trust inventory includes
   interface-only declarations as well as explicit assumptions.
+- The translator is trusted for meaning. Pulse checks the proofs of the Pulse the
+  translator emits; that this Pulse means what the C# means is the translator's claim,
+  backed by the numbered rules of doc/translation.md, the hand-checked probes of
+  `test/pulse_facts`, the refusal and variant tests, and differential checks of emitted
+  text, not by a proof.
 - User-supplied Pulse, `[Admit]`, `Pal.Assume`, and specification bindings remain
   explicit trust extensions. The upstream F*/Pulse logic, primitives, extraction
   and runtime remain part of the trusted computing base.

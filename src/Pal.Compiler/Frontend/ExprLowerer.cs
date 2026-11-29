@@ -2621,6 +2621,13 @@ public sealed partial class ExprLowerer(SemanticModel model, WellKnown known, Di
             StmtLowerer.TagElsewhere(diagnostics, loc);
             return new IrLiteral(loc, null);
         }
+        // R36.9. An owned message reaches here only outside the reclaiming `if` (StmtLowerer).
+        if (member.Name == "Post" && known.MapType(member.Parameters[0].Type) is IrArrayType or IrClassType &&
+            !(member.Parameters[0].Type is INamedTypeSymbol shared && known.IsSharedClass(shared)))
+        {
+            StmtLowerer.LossyPost(diagnostics, loc);
+            return new IrLiteral(loc, null);
+        }
         var endpoint = Lower(receiver);
         if (member.Name == "Tag")
             return new IrTagOf(loc, endpoint) { Type = known.MapType(member.ReturnType) };

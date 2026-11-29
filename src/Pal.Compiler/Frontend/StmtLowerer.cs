@@ -47,6 +47,8 @@ public sealed partial class StmtLowerer(
             LocalDeclarationStatementSyntax d => LowerLocalDeclaration(d, loc),
             ExpressionStatementSyntax e => LowerExpressionStatement(e, loc),
             IfStatementSyntax i when RegionPatternIf(i, loc) is { } bound => bound,
+            // R36.9. `if (tag.Post(m)) … else …` with an owned message: the else arm gets it back.
+            IfStatementSyntax i when ReclaimingIf(i, loc) is { } reclaiming => reclaiming,
             // R33.9. `out var x` in an `if`'s condition: as R27.43's loop, declared ahead.
             IfStatementSyntax i when OutDeclarations(i.Condition, loc) is { IsEmpty: false } outs =>
                 new IrBlock(loc, [.. outs, new IrIf(loc, _code.Lower(i.Condition),
