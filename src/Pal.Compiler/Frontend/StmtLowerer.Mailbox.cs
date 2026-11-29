@@ -1,0 +1,147 @@
+using System.Collections.Immutable;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Pal.Compiler.Ir;
+
+namespace Pal.Compiler.Frontend;
+
+/// <summary>
+/// §36. Mailboxes. Each construct has one statement form, translated whole (R36.2):
+/// <c>var (w, r) = Mailbox.Create&lt;T&gt;(n);</c>, <c>w.Post(x);</c>, <c>w.Complete();</c> and
+/// <c>while (r.Receive(out var m)) S</c>. Every other use of a mailbox member is refused here.
+/// </summary>
+public sealed partial class StmtLowerer
+{
+    /// <summary>
+    /// R36.2. A mailbox statement, a refused use of a mailbox member in statement position,
+    /// or null when the statement has nothing to do with mailboxes.
+    /// </summary>
+    private IrStmt? MailboxStatement(ExpressionStatementSyntax node, IrLoc loc)
+    {
+        // var (writer, reader) = Mailbox.Create<T>(capacity);
+        if (node.Expression is AssignmentExpressionSyntax
+            {
+                Left: DeclarationExpressionSyntax
+                {
+                    Designation: ParenthesizedVariableDesignationSyntax
+                    {
+                        Variables: [SingleVariableDesignationSyntax writer, SingleVariableDesignationSyntax reader],
+                    },
+                },
+                Right: InvocationExpressionSyntax { ArgumentList.Arguments: [var capacity] } create,
+            } &&
+            model.GetSymbolInfo(create).Symbol is IMethodSymbol { Name: "Create", TypeArguments: [var messageType] } made &&
+            WellKnown.IsMailbox(made.ContainingType))
+        {
+            if (Message(messageType, loc) is not { } message) return Nothing(loc);
+            return new IrMailboxCreate(loc, writer.Identifier.ValueText, reader.Identifier.ValueText, message,
+                _code.Lower(capacity.Expression));
+        }
+
+        if (node.Expression is not InvocationExpressionSyntax call ||
+            model.GetSymbolInfo(call).Symbol is not IMethodSymbol member ||
+            !(WellKnown.IsMailbox(member.ContainingType) || WellKnown.IsEndpoint(member.ContainingType)))
+            return null;
+
+        if (WellKnown.IsMailbox(member.ContainingType)) return CreateElsewhere(loc);
+        if (member.Name == "Receive") return ReceiveElsewhere(loc);
+        if (call.Expression is not MemberAccessExpressionSyntax { Expression: var receiver } || !IsEndpointName(receiver))
+            return EndpointNotLocal(loc);
+
+        // writer.Post(message);   writer.Complete();
+        var endpoint = _code.Lower(receiver);
+        return (member.Name, call.ArgumentList.Arguments) switch
+        {
+            ("Post", [var message]) => new IrPost(loc, endpoint, _code.Lower(message.Expression)),
+            ("Complete", []) => new IrComplete(loc, endpoint),
+            _ => EndpointNotLocal(loc),
+        };
+    }
+
+    /// <summary>
+    /// R36.5. <c>while (reader.Receive(out var m)) S</c> is
+    /// <c>while (true) { if (receive) { var m = received; S } else break; }</c>, so that R5.10's
+    /// break flag is the loop's exit and every pass sees an ordinary loop. Null when the
+    /// statement is not a receive loop.
+    /// </summary>
+    private IrStmt? ReceiveLoop(WhileStatementSyntax node, IrLoc loc)
+    {
+        if (node.Condition is not InvocationExpressionSyntax
+            {
+                Expression: MemberAccessExpressionSyntax { Expression: var receiver },
+                ArgumentList.Arguments: [{ RefKindKeyword.ValueText: "out", Expression: var target }],
+            } call ||
+            model.GetSymbolInfo(call).Symbol is not IMethodSymbol { Name: "Receive" } receive ||
+            !WellKnown.IsMailboxReader(receive.ContainingType))
+            return null;
+        if (!IsEndpointName(receiver)) return EndpointNotLocal(loc);
+        if (target is not DeclarationExpressionSyntax { Designation: SingleVariableDesignationSyntax declared } ||
+            model.GetDeclaredSymbol(declared) is not ILocalSymbol local)
+            return ReceiveElsewhere(loc);
+        if (Message(local.Type, loc) is not { } message) return Nothing(loc);
+        if (Writes(local, node.Statement).Any())
+        {
+            diagnostics.Error("PALCS0761", loc,
+                $"`{local.Name}` is the message `Receive` declared, and is assigned in the loop. It names the " +
+                "message received, which the loop's body owns; declare another local to assign " +
+                "(doc/translation.md R36.5).");
+            return Nothing(loc);
+        }
+
+        var reader = _code.Lower(receiver);
+        return AfterLoop(() =>
+        {
+            var (invariants, decreases, body) = ExtractLoopSpecs(node.Statement);
+            var statements = body is IrBlock b ? b.Statements : [body];
+            var received = new IrBlock(loc,
+                [new IrLocalDecl(loc, local.Name, message, new IrReceived(loc, message) { Type = message }), .. statements]);
+            var test = new IrIf(loc, new IrReceive(loc, reader, message) { Type = IrPrim.Bool }, received, new IrBreak(loc));
+            return new IrWhile(loc, new IrLiteral(loc, true) { Type = IrPrim.Bool }, invariants, decreases,
+                new IrBlock(loc, [test])) { Divergent = true };
+        }, loc);
+    }
+
+    /// <summary>R36.2. An endpoint is named by a local or a parameter.</summary>
+    private bool IsEndpointName(ExpressionSyntax e) =>
+        e is IdentifierNameSyntax && model.GetSymbolInfo(e).Symbol is ILocalSymbol or IParameterSymbol;
+
+    /// <summary>R36.4. A message type with a predicate, or PALCS0762.</summary>
+    private IrType? Message(ITypeSymbol type, IrLoc loc)
+    {
+        if (known.MapType(type) is { } message && IrMailboxType.Sendable(message)) return message;
+        diagnostics.Error("PALCS0762", loc,
+            $"A mailbox of `{type}` has no message rule. A message is a value of a primitive type, which " +
+            "carries nothing, or an array of one, which the receiver then owns outright " +
+            "(doc/translation.md R36.4).");
+        return null;
+    }
+
+    private IrStmt CreateElsewhere(IrLoc loc)
+    {
+        diagnostics.Error("PALCS0760", loc,
+            "A mailbox is created only as `var (writer, reader) = Mailbox.Create<T>(capacity);`. The writer " +
+            "and the reader are two names for one mailbox, and that declaration is where both are " +
+            "given their resources (doc/translation.md R36.2, R36.3).");
+        return Nothing(loc);
+    }
+
+    private IrStmt ReceiveElsewhere(IrLoc loc)
+    {
+        diagnostics.Error("PALCS0761", loc,
+            "`Receive` is used only as `while (reader.Receive(out var message)) { … }`. What a receive gives " +
+            "depends on whether it returned true, and the loop is the one form whose body is exactly " +
+            "the code that owns the message (doc/translation.md R36.5).");
+        return Nothing(loc);
+    }
+
+    private IrStmt EndpointNotLocal(IrLoc loc)
+    {
+        diagnostics.Error("PALCS0763", loc,
+            "A mailbox endpoint is used here through something other than a local or a parameter, or in " +
+            "a form with no rule. An endpoint is posted to, completed or received from directly by " +
+            "its local or parameter name (doc/translation.md R36.2).");
+        return Nothing(loc);
+    }
+
+    private static IrStmt Nothing(IrLoc loc) => new IrBlock(loc, ImmutableArray<IrStmt>.Empty);
+}

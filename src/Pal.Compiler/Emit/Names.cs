@@ -509,8 +509,18 @@ public static class Types
         IrExnType { Name: null } => "exn",
         IrExnType e => Names.Qualified(Names.ExnType(e.Name)),
         IrLockType => "Pulse.Lib.Conc.Lock.lock",
+        // R36.3. Both endpoints are the one channel.
+        IrMailboxType m => $"MB.mailbox {Atom(m.Message)}",
         _ => "unit",
     };
+
+    /// <summary>
+    /// R36.4. A message type's predicate: a value carries nothing, an array is owned
+    /// outright. Which types have one is <see cref="IrMailboxType.Sendable"/>'s answer.
+    /// </summary>
+    public static string MessageInv(IrType message) => message is IrArrayType a
+        ? $"(MB.msg_array #{Atom(a.Element)})"
+        : $"(MB.msg_value #{Atom(message)})";
 
     /// <summary>
     /// A type in argument position. An application binds tighter than nothing at all, so

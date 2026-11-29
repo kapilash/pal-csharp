@@ -94,6 +94,30 @@ public sealed record IrLockType : IrType
     protected override string Describe() => "SemaphoreSlim";
 }
 
+/// <summary>
+/// R36.3. An endpoint of a mailbox: <c>MailboxWriter&lt;T&gt;</c> (<see cref="IsWriter"/>) or
+/// <c>MailboxReader&lt;T&gt;</c>. Both are <c>Pulse.Lib.CSharp.Mailbox.mailbox ⟦T⟧</c>; which
+/// resource a slot of this type owns is the endpoint's.
+/// </summary>
+public sealed record IrMailboxType(IrType Message, bool IsWriter) : IrType
+{
+    protected override string Describe() => (IsWriter ? "MailboxWriter<" : "MailboxReader<") + Message + ">";
+
+    /// <summary>
+    /// R36.4. Whether a message of this type has a predicate: a value carries nothing, an
+    /// array of values is owned outright. The one place this is decided (§0 rule 3a).
+    /// </summary>
+    public static bool Sendable(IrType message) => message switch
+    {
+        IrArrayType { IsJagged: false, Element: var e } => IsValue(e),
+        _ => IsValue(message),
+    };
+
+    /// <summary>R36.4. A message that carries nothing: a value of a primitive type.</summary>
+    public static bool IsValue(IrType t) =>
+        t is IrPrim { Kind: not (PrimKind.Void or PrimKind.SpecInt or PrimKind.SpecNat or PrimKind.SlProp) };
+}
+
 /// <summary>The spec-only ghost sequence <c>Seq&lt;T&gt;</c>.</summary>
 public sealed record IrSeqType(IrType Element) : IrType
 {
@@ -259,6 +283,16 @@ public abstract record IrExpr(IrLoc Loc)
 }
 
 public sealed record IrLiteral(IrLoc Loc, object? Value) : IrExpr(Loc);
+
+/// <summary>
+/// R36.5. The test of a receive loop: <c>reader.Receive(out var m)</c>. It is true when a
+/// message was received, which <see cref="IrReceived"/> then names. It stands only as the
+/// condition of the <c>if</c> the frontend builds a receive loop from.
+/// </summary>
+public sealed record IrReceive(IrLoc Loc, IrExpr Reader, IrType Message) : IrExpr(Loc);
+
+/// <summary>R36.5. The message the enclosing <see cref="IrReceive"/> received.</summary>
+public sealed record IrReceived(IrLoc Loc, IrType Message) : IrExpr(Loc);
 
 /// <summary>
 /// The <c>null</c> literal (R10.2). A distinct node rather than an <see cref="IrLiteral"/>
@@ -675,6 +709,12 @@ public sealed record IrWhile(
     IrStmt Body) : IrStmt(Loc)
 {
     /// <summary>
+    /// R36.7. A receive loop: it runs until its mailbox is completed and drained, which no
+    /// measure describes, so it has none and is not asked for one (R34.9).
+    /// </summary>
+    public bool Divergent { get; init; }
+
+    /// <summary>
     /// Set by Normalize when this loop came from a counted <c>for</c>: the counter's
     /// name and whether it increases. Consumed by R5.9 case 2.
     /// </summary>
@@ -764,6 +804,18 @@ public enum ThreadOpKind
 /// the same values at all three.
 /// </summary>
 public sealed record IrThreadOp(IrLoc Loc, ThreadOpKind Kind, string Thread, IrCall Body) : IrStmt(Loc);
+
+/// <summary>R36.2. <c>var (writer, reader) = Mailbox.Create&lt;T&gt;(capacity);</c></summary>
+public sealed record IrMailboxCreate(IrLoc Loc, string Writer, string Reader, IrType Message, IrExpr Capacity) : IrStmt(Loc);
+
+/// <summary>R36.5. <c>writer.Post(message);</c></summary>
+public sealed record IrPost(IrLoc Loc, IrExpr Writer, IrExpr Message) : IrStmt(Loc);
+
+/// <summary>R36.5. <c>writer.Complete();</c></summary>
+public sealed record IrComplete(IrLoc Loc, IrExpr Writer) : IrStmt(Loc);
+
+/// <summary>R36.5. <c>while (reader.Receive(out var message)) Body</c></summary>
+public sealed record IrReceiveLoop(IrLoc Loc, IrExpr Reader, string Message, IrType MessageType, IrStmt Body) : IrStmt(Loc);
 
 /// <summary>R22.20, R22.25. A bulk operation of <c>System.Array</c>; its arguments, by kind:</summary>
 /// <list type="bullet">

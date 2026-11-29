@@ -129,6 +129,7 @@ SLN="$ROOT/Pal.Tests.sln"
 
 sln_text() {
     local all=("src/Pal.Annotations/Pal.Annotations.csproj"
+               "src/Pal.Conc/Pal.Conc.csproj"
                "src/Pal.Compiler/Pal.Compiler.csproj"
                "src/Pal.Analyzers/Pal.Analyzers.csproj"
                "src/Pal.Tool/Pal.Tool.csproj"

@@ -147,6 +147,9 @@ public sealed class MethodPlan
 
         var binders = ImmutableArray.CreateBuilder<string>();
         var ghostBinders = ImmutableArray.CreateBuilder<string>();
+        // R36.6. Endpoint fractions lead the ghost binders, so a thread's creator can pass
+        // the share it splits off positionally, right after the value arguments.
+        var endpointGhosts = ImmutableArray.CreateBuilder<string>();
 
         // R14.2. Type parameters bind first, ahead of every value parameter, because a
         // value parameter's type may mention them. They are explicit rather than `#`
@@ -333,6 +336,19 @@ public sealed class MethodPlan
                 // pointer is a value, and what it owns is the region's business).
                 // R34.6. A shared object is held through its handle, at its raw record, which
                 // never changes: the same binder stands for the pre- and the post-state.
+                // R36.3. A mailbox endpoint is preserved at a fraction the method does not name:
+                // it posts or receives at whatever share its caller holds.
+                case IrMailboxType endpoint when p.Mode is ParamMode.Value:
+                {
+                    var perm = (endpoint.IsWriter ? "q_" : "p_") + p.Name;
+                    binders.Add($"({name}: {Types.Render(p.Type)})");
+                    endpointGhosts.Add($"(#{perm}: perm)");
+                    var slot = new Slot(p.Name, p.Type, SlotKind.Endpoint, name) { Index = perm };
+                    preResources.Add(slot.Resource(perm));
+                    postResources.Add(slot.Resource(perm));
+                    slots[p.Name] = slot;
+                    break;
+                }
                 case IrClassType sharedClass when PulseEmitter.IsShared(sharedClass) && p.Mode is ParamMode.Value:
                 {
                     var rawType = $"{Names.ClassModule(sharedClass.Name)}.{Names.ClassRaw(sharedClass.Name)}";
@@ -739,9 +755,9 @@ public sealed class MethodPlan
 
         // F12: a Pulse `fn` must have at least one binder, so a parameterless C# method
         // takes the unit argument its Pulse counterpart is called with.
-        Binders = binders.Count == 0 && ghostBinders.Count == 0
+        Binders = binders.Count == 0 && ghostBinders.Count == 0 && endpointGhosts.Count == 0
             ? ["()"]
-            : [.. binders, .. ghostBinders];
+            : [.. binders, .. endpointGhosts, .. ghostBinders];
         Prologue = prologue.ToImmutable();
         PreScope = pre;
         PostScope = post;

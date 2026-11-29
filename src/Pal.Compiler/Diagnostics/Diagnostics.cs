@@ -60,6 +60,16 @@ public sealed class DiagnosticBag
                 $"{construct} is a `Thread`. A thread is held only in a local initialised with " +
                 "`new Thread(() => M(…))`, on which `Start()` and `Join()` are called; it is not " +
                 "stored, passed or returned (doc/translation.md R34.10).");
+        else if (Pal.Compiler.Frontend.WellKnown.IsEndpoint(type))
+            Error("PALCS0762", loc,
+                $"{construct} is a mailbox endpoint whose message type has no message rule. A message is a " +
+                "value of a primitive type, or an array of one, which the receiver then owns outright " +
+                "(doc/translation.md R36.4).");
+        else if (type is Microsoft.CodeAnalysis.IArrayTypeSymbol { ElementType: var element } &&
+                 Pal.Compiler.Frontend.WellKnown.IsEndpoint(element))
+            Error("PALCS0763", loc,
+                $"{construct} is an array of mailbox endpoints. An endpoint is a local or a parameter " +
+                "(doc/translation.md R36.2).");
         else
             Unsupported(loc, construct);
     }

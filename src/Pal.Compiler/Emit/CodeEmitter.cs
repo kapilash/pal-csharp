@@ -1783,6 +1783,16 @@ public sealed class CodeEmitter(
     /// ghost step, and irreversible — which is why it is emitted at the point that needs
     /// it and not at the conversion.
     /// </summary>
+    /// <summary>R36.5. The binder of the receive the next <c>IrReceived</c> names.</summary>
+    private string? _received;
+
+    /// <summary>R36.6. For each thread created and not yet joined, the shares it was lent.</summary>
+    private readonly Dictionary<string, List<(string Name, string? Before)>> _lent = [];
+
+    /// <summary>R36.3. The endpoint slot an expression names, if it names one.</summary>
+    private Slot? Endpoint(IrExpr e) =>
+        e is IrVar v && _slots.TryGetValue(v.Name, out var s) && s.Kind == SlotKind.Endpoint ? s : null;
+
     private void Forget(Slot obj)
     {
         // The model is left implicit on purpose. Naming it with a `with` first would bind
@@ -2190,6 +2200,13 @@ public sealed class CodeEmitter(
                 Line($"rewrite ({local.Resource(m)}) as ({(local with { Binder = $"({ownedBy}.{proj})" }).Resource(m)});");
                 continue;
             }
+            // R36.3. An endpoint is dropped at whatever share it holds, which only the
+            // library's implicit can name (F97).
+            if (local.Kind == SlotKind.Endpoint)
+            {
+                Line($"MB.{(((IrMailboxType)local.Type).IsWriter ? "drop_writer" : "drop_reader")} {local.Binder};");
+                continue;
+            }
             Line($"with {m}. assert ({local.Resource(m)});");
             Line($"drop_ ({local.Resource(m)});");
         }
@@ -2450,6 +2467,81 @@ public sealed class CodeEmitter(
     {
         switch (stmt)
         {
+            // R36.3. `var (w, r) = Mailbox.Create<T>(n);`: one channel, two names for it,
+            // the writer whole and the reader at half.
+            case IrMailboxCreate mc:
+            {
+                var binder = Names.Local(mc.Writer);
+                var capacity = Expr(mc.Capacity);
+                Line($"let {binder} = MB.create #{Types.Atom(mc.Message)} {Types.MessageInv(mc.Message)} {Atom(capacity)};");
+                foreach (var (name, writer) in new[] { (mc.Writer, true), (mc.Reader, false) })
+                {
+                    // R36.6. The share each endpoint holds, tracked as threads split and return it.
+                    var endpoint = new Slot(name, new IrMailboxType(mc.Message, writer), SlotKind.Endpoint, binder)
+                    {
+                        Index = writer ? "1.0R" : "(1.0R /. 2.0R)",
+                    };
+                    _slots[name] = endpoint;
+                    _objectLocals.Add(endpoint);
+                }
+                return;
+            }
+
+            // R36.5. `w.Post(x);`: the message's predicate is folded and spent. An array
+            // message takes the array's ownership with it, so its local no longer owns it.
+            case IrPost po when Endpoint(po.Writer) is { } pw:
+            {
+                var inv = Types.MessageInv(((IrMailboxType)pw.Type).Message);
+                string message;
+                // An array owned by a slot (`new T[n]`, a parameter) is named by its binder,
+                // and the slot no longer owns it. Any other message is bound to a name
+                // first: a read of a cell holding an array is related to what the cell holds,
+                // so the array's `A.pts_to` is found at the name (as at any call).
+                if (po.Message is IrVar mv && _slots.TryGetValue(mv.Name, out var ms) && ms.Kind == SlotKind.Array)
+                {
+                    message = ms.Binder;
+                    _objectLocals.RemoveAll(l => l.Binder == ms.Binder);
+                }
+                else
+                {
+                    // A name is used as it is: a second `let` is a binder Pulse cannot see
+                    // through, as R26.4 says of locals.
+                    var text = Expr(po.Message);
+                    if (System.Text.RegularExpressions.Regex.IsMatch(text, @"^[A-Za-z_][\w']*$")) message = text;
+                    else
+                    {
+                        message = Fresh();
+                        Line($"let {message} = {text};");
+                    }
+                }
+                Line($"fold ({inv} {message});");
+                Line($"MB.post {pw.Binder} {message};");
+                return;
+            }
+
+            // R36.6. `w.Complete();`: the whole right to post is spent, so the writer's local
+            // owns nothing more.
+            case IrComplete co when Endpoint(co.Writer) is { } cw:
+                Line($"MB.complete {cw.Binder};");
+                _objectLocals.RemoveAll(l => l.Kind == SlotKind.Endpoint && l.Name == cw.Name);
+                return;
+
+            // R36.5. The message the receive loop's test received: named, then its predicate
+            // moved onto the name and opened (F98).
+            case IrLocalDecl { Init: IrReceived } rd when _received is { } res:
+            {
+                var binder = Names.Local(rd.Name);
+                var inv = Types.MessageInv(rd.Type);
+                Line($"let {binder} = fst {res};");
+                Line($"rewrite ({inv} (fst {res})) as ({inv} {binder});");
+                Line($"unfold ({inv} {binder});");
+                var message = new Slot(rd.Name, rd.Type, rd.Type is IrArrayType ? SlotKind.Array : SlotKind.Value, binder);
+                _slots[rd.Name] = message;
+                if (message.Kind == SlotKind.Array) _objectLocals.Add(message);
+                _received = null;
+                return;
+            }
+
             // R3.8. An object local binds a reference. C# can rebind it, but nothing in
             // the supported subset does, and binding it immutably is what lets it be
             // handed to a callee that consumes and returns its invariant.
@@ -2675,9 +2767,30 @@ public sealed class CodeEmitter(
                 var args = t.Body.TypeArguments.Select(Types.Atom).Concat(t.Body.Args.Select(Expr)).ToList();
                 var applied = args.Count == 0 ? "()" : string.Join(" ", args);
                 var th = Names.Local(t.Thread);
+                // R36.6. An endpoint given to a thread is split before it is created and
+                // gathered after it is joined: the thread runs with one half.
+                // The thread's half is passed to `__thread` by name: with several shares of one
+                // endpoint in the context Pulse will not choose among them (F97), and the
+                // emitter knows the share, because a split and its return are block-structured.
+                var endpoints = t.Body.Args.Select(Endpoint).OfType<Slot>().ToList();
+                string Split(Slot e, string verb) => $"MB.{verb}_{(((IrMailboxType)e.Type).IsWriter ? "writer" : "reader")} {e.Binder};";
+                var halves = new List<string>();
+                if (t.Kind is ThreadOpKind.Create)
+                {
+                    var lent = new List<(string Name, string? Before)>();
+                    foreach (var e in endpoints)
+                    {
+                        Line(Split(e, "share"));
+                        var half = $"({e.Index} /. 2.0R)";
+                        halves.Add($"#{half}");
+                        lent.Add((e.Name, e.Index));
+                        _slots[e.Name] = e with { Index = half };
+                    }
+                    _lent[t.Thread] = lent;
+                }
                 Line(t.Kind switch
                 {
-                    ThreadOpKind.Create => $"let {th} = {Names.ThreadWrapper(t.Body.Callee, "thread")} {applied};",
+                    ThreadOpKind.Create => $"let {th} = {Names.ThreadWrapper(t.Body.Callee, "thread")} {string.Join(" ", new[] { applied }.Concat(halves))};",
                     ThreadOpKind.Start => $"{Names.ThreadWrapper(t.Body.Callee, "start")} {applied} {th};",
                     _ => $"{Names.ThreadWrapper(t.Body.Callee, "join")} {applied} {th};",
                 });
@@ -2688,6 +2801,16 @@ public sealed class CodeEmitter(
                     var r = Fresh();
                     var predArgs = string.Join(" ", args.Append(r));
                     Line($"with {r}. unfold ({Names.ThreadWrapper(t.Body.Callee, "post")} {predArgs});");
+                }
+                if (t.Kind is ThreadOpKind.Join)
+                {
+                    foreach (var e in endpoints) Line(Split(e, "gather"));
+                    if (_lent.TryGetValue(t.Thread, out var back))
+                    {
+                        _lent.Remove(t.Thread);
+                        foreach (var (name, before) in back)
+                            if (_slots.TryGetValue(name, out var restored)) _slots[name] = restored with { Index = before };
+                    }
                 }
                 return;
             }
@@ -4881,6 +5004,17 @@ public sealed class CodeEmitter(
         {
             case IrLiteral l:
                 return Types.Literal(l.Value, l.Type);
+
+            // R36.5. A receive loop's test: the receive is a step, and its flag is the test.
+            // What it received is named by the `IrReceived` that opens the arm.
+            case IrReceive rc when Endpoint(rc.Reader) is { } rr:
+            {
+                var res = Fresh();
+                var fallback = rc.Message is IrArrayType ? "A.null" : Default(rc.Message);
+                Line($"let {res} = MB.receive #_ #{Types.MessageInv(rc.Message)} {rr.Binder} {fallback};");
+                _received = res;
+                return $"(snd {res})";
+            }
 
             // R4.9c, R4.12b. The call took this reference's invariant with it.
             case IrVar v when _slots.TryGetValue(v.Name, out var given) && given.Given is { } to:

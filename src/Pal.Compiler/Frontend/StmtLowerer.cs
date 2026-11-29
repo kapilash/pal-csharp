@@ -12,7 +12,7 @@ namespace Pal.Compiler.Frontend;
 /// (doc/translation.md §5). Loops stay loops, both branches of an <c>if</c> survive,
 /// and statement order is preserved exactly.
 /// </summary>
-public sealed class StmtLowerer(
+public sealed partial class StmtLowerer(
     SemanticModel model,
     WellKnown known,
     DiagnosticBag diagnostics,
@@ -53,6 +53,8 @@ public sealed class StmtLowerer(
                     Lower(i.Statement), i.Else is null ? null : Lower(i.Else.Statement))]) { Splice = true },
             IfStatementSyntax i => new IrIf(loc, _code.Lower(i.Condition),
                 Lower(i.Statement), i.Else is null ? null : Lower(i.Else.Statement)),
+            // R36.5. A receive loop, before `out var` is declared ahead as for any other loop.
+            WhileStatementSyntax w when ReceiveLoop(w, loc) is { } received => received,
             WhileStatementSyntax w when OutDeclarations(w.Condition, loc) is { IsEmpty: false } outs =>
                 new IrBlock(loc, [.. outs, LowerWhile(w, loc)]) { Splice = true },
             WhileStatementSyntax w => LowerWhile(w, loc),
@@ -1233,6 +1235,7 @@ public sealed class StmtLowerer(
     private IrStmt LowerExpressionStatement(ExpressionStatementSyntax node, IrLoc loc)
     {
         if (ThreadStatement(node, loc) is { } threadOp) return threadOp;
+        if (MailboxStatement(node, loc) is { } mailboxOp) return mailboxOp;
         // R34.7. `l.Wait();` and `l.Release();` on a lock, in statement position.
         if (node.Expression is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax ma, ArgumentList.Arguments.Count: 0 } lockCall &&
             model.GetSymbolInfo(lockCall).Symbol is IMethodSymbol { Name: "Wait" or "Release", Parameters.Length: 0 } lockOp &&

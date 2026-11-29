@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <AssemblyName>Pal.Conc</AssemblyName>
+    <RootNamespace>PalLang</RootNamespace>
+    <Description>The run-time side of pal-csharp's concurrency vocabulary (doc/translation.md §36): types whose behaviour a verified Pulse contract is trusted to describe.</Description>
+  </PropertyGroup>
+
+  <!--
+    Kept apart from Pal.Annotations, which every translated program references and which is
+    nothing but attributes and proof intrinsics. A program that uses a mailbox references this
+    assembly too (palcs -r, or a ProjectReference); no other program sees it.
+  -->
+
+</Project>

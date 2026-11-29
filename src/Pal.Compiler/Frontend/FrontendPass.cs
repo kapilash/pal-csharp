@@ -1726,6 +1726,18 @@ public static partial class FrontendPass
             // R24.2. A field of a `[SpecType]` or bound library type (R20.11, R21.5) -- a
             // comparer -- is a value too: the type is opaque, so the record holds it and
             // nothing else can. R25.1. A comparer is a value like a type parameter's.
+            // R36.2. An endpoint is a local or a parameter: one stored in an object would be a
+            // free reference, which shutdown model (a) does not have.
+            if (mapped is IrMailboxType)
+            {
+                diagnostics.Error("PALCS0763",
+                    Locations.From(member.Locations.FirstOrDefault() ?? Location.None),
+                    $"The field `{symbol.Name}.{name}` is a mailbox endpoint. An endpoint is a local or a " +
+                    "parameter, never stored: its share of the mailbox is lent to a thread and gathered " +
+                    "back in one block, which a field would outlive (doc/translation.md R36.2, R36.6).");
+                ok = false;
+                continue;
+            }
             if (mapped is not (IrPrim or IrNamedType or IrArrayType or IrClassType or IrTypeParamType
                     or IrUserSpecType or IrOptionType { Inner: IrUserSpecType }) &&
                 !Sorted.IsComparer(mapped))
@@ -2887,6 +2899,15 @@ public static partial class FrontendPass
         if (returnType is null)
         {
             diagnostics.UnsupportedType(loc, $"The return type `{symbol.ReturnType}`", symbol.ReturnType);
+            return null;
+        }
+        // R36.2. An endpoint is not returned: its share would leave the block that lends it.
+        if (returnType is IrMailboxType)
+        {
+            diagnostics.Error("PALCS0763", loc,
+                $"`{symbol.Name}` returns a mailbox endpoint. An endpoint is a local or a parameter, " +
+                "created where it is used by `var (writer, reader) = Mailbox.Create<T>(capacity);` " +
+                "(doc/translation.md R36.2).");
             return null;
         }
 

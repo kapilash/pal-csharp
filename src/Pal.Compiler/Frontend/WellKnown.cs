@@ -583,6 +583,18 @@ public sealed class WellKnown
     /// <summary>R34.10. <c>System.Threading.Thread</c>.</summary>
     public static bool IsThread(ITypeSymbol? t) => FullName(t) == "System.Threading.Thread";
 
+    /// <summary>R36.2. <c>PalLang.Mailbox</c>, whose <c>Create</c> makes a mailbox.</summary>
+    public static bool IsMailbox(ITypeSymbol? t) => FullName(t) == "PalLang.Mailbox";
+
+    /// <summary>R36.2. <c>PalLang.MailboxWriter&lt;T&gt;</c>.</summary>
+    public static bool IsMailboxWriter(ITypeSymbol? t) => FullName(t) == "PalLang.MailboxWriter<T>";
+
+    /// <summary>R36.2. <c>PalLang.MailboxReader&lt;T&gt;</c>.</summary>
+    public static bool IsMailboxReader(ITypeSymbol? t) => FullName(t) == "PalLang.MailboxReader<T>";
+
+    /// <summary>R36.2. Either endpoint of a mailbox.</summary>
+    public static bool IsEndpoint(ITypeSymbol? t) => IsMailboxWriter(t) || IsMailboxReader(t);
+
     /// <summary>
     /// R34.2. The re-entrant locks: <c>Monitor</c> (and so the <c>lock</c> statement),
     /// <c>System.Threading.Lock</c> and <c>Mutex</c>. A holder that re-enters one is let
@@ -644,11 +656,18 @@ public sealed class WellKnown
             // allowed is the lowering's business; the type itself always has this reading.
             case INamedTypeSymbol lockType when IsSemaphoreSlim(lockType):
                 return new IrLockType();
+            // R36.3. An endpoint of a mailbox, when its message type has a predicate (R36.4);
+            // otherwise no type, and PALCS0762 where it is written.
+            case INamedTypeSymbol endpoint when IsEndpoint(endpoint):
+                return MapType(endpoint.TypeArguments[0]) is { } message && IrMailboxType.Sendable(message)
+                    ? new IrMailboxType(message, IsMailboxWriter(endpoint))
+                    : null;
             // R35. One level of nesting: `T[][]` is a jagged array; `T[][][]` and deeper have
             // no rule (PALCS0750, reported where the type is written).
             case IArrayTypeSymbol { Rank: 1, ElementType: IArrayTypeSymbol { ElementType: IArrayTypeSymbol } }:
                 return null;
-            case IArrayTypeSymbol { Rank: 1 } array when MapType(array.ElementType) is { } e:
+            // R36.2. An endpoint is a local or a parameter, never an array element (PALCS0763).
+            case IArrayTypeSymbol { Rank: 1 } array when MapType(array.ElementType) is { } e and not IrMailboxType:
                 return new IrArrayType(e);
             // R20.4. `List<T>`, `IList<T>` and `IReadOnlyList<T>` are an array: an indexed
             // sequence with a length. Nothing that changes a list's size translates (each

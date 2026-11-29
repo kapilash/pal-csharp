@@ -437,7 +437,7 @@ public static class Normalize
         {
             Live = live,
             Unassigned = unassigned,
-            Decreases = loop.Decreases ?? InferMeasure(loop, diagnostics),
+            Decreases = loop.Decreases ?? (loop.Divergent ? null : InferMeasure(loop, diagnostics)),
         };
     }
 

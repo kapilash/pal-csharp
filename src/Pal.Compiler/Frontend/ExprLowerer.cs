@@ -2647,6 +2647,20 @@ public sealed partial class ExprLowerer(SemanticModel model, WellKnown known, Di
                     "only as the statements `l.Wait();` and `l.Release();` (doc/translation.md R34.2, R34.7).");
                 return new IrLiteral(loc, null);
             }
+            // R36.2. A mailbox member reaches here only if it is not one of its statement forms
+            // (StmtLowerer): each construct has exactly one.
+            if (WellKnown.IsMailbox(lockType) || WellKnown.IsEndpoint(lockType))
+            {
+                var (code, form) = WellKnown.IsMailbox(lockType)
+                    ? ("PALCS0760", "`var (writer, reader) = Mailbox.Create<T>(capacity);`")
+                    : lockMember.Name == "Receive"
+                    ? ("PALCS0761", "`while (reader.Receive(out var message)) { … }`")
+                    : ("PALCS0763", "the statements `writer.Post(message);` and `writer.Complete();`");
+                diagnostics.Error(code, loc,
+                    $"`{lockType!.Name}.{lockMember.Name}` is used here in a form with no rule. It is used only as " +
+                    $"{form} (doc/translation.md R36.2).");
+                return new IrLiteral(loc, null);
+            }
         }
         if (!ArgumentsInOrder(node.ArgumentList)) return new IrLiteral(loc, null);
         if (model.GetSymbolInfo(node).Symbol is not IMethodSymbol method) return Unsupported(node, loc);

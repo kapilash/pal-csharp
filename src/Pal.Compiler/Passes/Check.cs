@@ -355,7 +355,7 @@ public static class Check
                         "`try` (doc/translation.md R19.4).");
                     break;
 
-                case IrWhile { Decreases: null, Counted: null } w:
+                case IrWhile { Decreases: null, Counted: null, Divergent: false } w:
                     // Belt and braces: Normalize reports this too (PALCS0200), but a
                     // loop reaching Emit without a measure produces a `while` that
                     // cannot compose with its continuation (F2), which is far harder to
@@ -544,6 +544,9 @@ public static class Check
         // pass its arguments again.
         IrThreadOp { Kind: ThreadOpKind.Create } t => [t.Body],
         IrThreadOp t => t.Body.Args,
+        IrMailboxCreate mc => [mc.Capacity],
+        IrPost po => [po.Writer, po.Message],
+        IrComplete co => [co.Writer],
         _ => [],
     };
 
@@ -577,6 +580,7 @@ public static class Check
             IrSeqOp s => s.Args,
             IrListOp l => l.Args,
             IrSpecOp o => o.Args,
+            IrReceive rc => [rc.Reader],
             _ => [],
         };
         foreach (var kid in kids)

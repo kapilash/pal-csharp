@@ -11,6 +11,8 @@ set -u
 cd "$(dirname "$0")"
 PALCS="../../src/Pal.Tool/bin/Debug/net10.0/palcs"
 [ -x "$PALCS" ] || PALCS="dotnet ../../src/Pal.Tool/bin/Debug/net10.0/palcs.dll"
+# §36. The mailbox runtime is its own assembly (R36.1); every case may name it.
+CONC="../../src/Pal.Conc/bin/Debug/net10.0/Pal.Conc.dll"
 
 fail=0
 for case in cases/*.cs; do
@@ -20,7 +22,7 @@ for case in cases/*.cs; do
         echo "diagnostics: $name has no '// EXPECT:' header"; fail=1; continue
     fi
 
-    got=$($PALCS -q -o "out/$name" "$case" 2>&1)
+    got=$($PALCS -q -r "$CONC" -o "out/$name" "$case" 2>&1)
     status=$?
 
     # An .fst.config.json per case, not one for the directory: every case emits a

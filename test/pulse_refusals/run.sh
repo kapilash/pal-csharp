@@ -38,6 +38,10 @@ SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
 cd "$(dirname "$0")"
 ROOT=$(cd ../.. && pwd)
 PALCS="$ROOT/src/Pal.Tool/bin/Debug/net10.0/palcs"
+# §36. The mailbox runtime is its own assembly, referenced by programs that use it (R36.1).
+# Referencing it in every case is harmless: a case that does not name a mailbox ignores it.
+CONC="$ROOT/src/Pal.Conc/bin/Debug/net10.0/Pal.Conc.dll"
+export PAL_CS_REFERENCES="$CONC"
 FSTAR="$ROOT/tools/run-fstar.sh"
 JOBS=${PAL_JOBS:-16}
 
@@ -71,7 +75,7 @@ run_case() {
     # Translation must be clean. A case that `palcs` refuses belongs in test/diagnostics,
     # and one that translates with a warning is not demonstrating what it claims to. The
     # exception is PALCS0904, the trust notice every `[Implements]` method carries (R20.14).
-    translated=$("$PALCS" -o "$work/out" "$work/src/$name.cs" 2>&1)
+    translated=$("$PALCS" -r "$CONC" -o "$work/out" "$work/src/$name.cs" 2>&1)
     if printf '%s' "$translated" | grep -E "PALCS[0-9]{4}" | grep -qv "PALCS0904"; then
         echo "pulse-refusals: $name was refused by palcs; it is a test/diagnostics case"
         printf '%s\n' "$translated" | sed 's/^/  /'

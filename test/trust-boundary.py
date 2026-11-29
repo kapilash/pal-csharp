@@ -22,6 +22,8 @@ for path in sorted([*(root / "pulse").glob("*.fst*"), *(root / "pulse" / "conc")
     if interface_only or explicit_trust:
         sources.append(path)
 sources.extend(root / "tools" / name for name in ("fstar-version.txt", "fstar-source.txt"))
+# The C# runtime whose behaviour a Pulse contract is trusted to describe (doc/translation.md R36.1).
+sources.append(root / "src" / "Pal.Conc" / "Mailbox.cs")
 expected = "".join(
     f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.relative_to(root)}\n"
     for path in sorted(sources)

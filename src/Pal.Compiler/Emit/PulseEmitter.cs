@@ -183,6 +183,11 @@ public sealed record Slot(string Name, IrType Type, SlotKind Kind, string Binder
             $"{Names.ClassModule(sk.Name)}.{Names.ClassShared(sk.Name)} {Binder} {value}",
         SlotKind.Cell => $"R.pts_to {Binder} {value}",
         SlotKind.RefParam => $"R.pts_to {Binder} {Perm}{value}",
+        // R36.3. A mailbox endpoint, at the fraction its `Index` names (or the one held).
+        SlotKind.Endpoint when Type is IrMailboxType { IsWriter: true } mw =>
+            $"MB.writer {Binder} #{Index ?? "_"} {Types.MessageInv(mw.Message)}",
+        SlotKind.Endpoint when Type is IrMailboxType mr =>
+            $"MB.reader {Binder} #{Index ?? "_"} {Types.MessageInv(mr.Message)}",
         // R35.1. A jagged array is owned through `J.full`, at its one ghost value.
         SlotKind.Array when IrArrayType.Jagged(Type) => $"J.full {Binder} {Perm}{value}",
         SlotKind.Array => $"A.pts_to {Binder} {Perm}{value}",
@@ -225,6 +230,12 @@ public enum SlotKind
     Shared,
     /// <summary>R17.1. A span: a borrowed window, owned through <c>Slice.pts_to</c>.</summary>
     Span,
+    /// <summary>
+    /// R36.3. A mailbox endpoint: a share of the writer's or the reader's right, held for
+    /// the slot's lifetime and dropped (or, for a writer, completed) at its end. It owns no
+    /// value a loop could change, so like a shared handle it is not carried by invariants.
+    /// </summary>
+    Endpoint,
     /// <summary>
     /// An object: a <c>B.box</c> of the class's representation, owned through
     /// <c>class_C__inv</c> rather than a <c>pts_to</c> (R3.8, R4.10).
@@ -351,10 +362,11 @@ public sealed class PulseEmitter(DiagnosticBag diagnostics)
     private static bool MayBlock(IrStmt stmt, Func<string, bool> blocking)
     {
         var stmts = Passes.Check.Statements(stmt).ToList();
-        return stmts.Any(s => s is IrAcquire or IrThreadOp { Kind: ThreadOpKind.Join }) ||
+        // R36.7. Posting, completing and receiving wait on the mailbox.
+        return stmts.Any(s => s is IrAcquire or IrThreadOp { Kind: ThreadOpKind.Join } or IrPost or IrComplete) ||
                stmts.SelectMany(s => s is IrThreadOp t ? t.Body.Args : Passes.Check.Expressions(s))
                    .SelectMany(Passes.Check.Subexpressions)
-                   .OfType<IrCall>().Any(c => blocking(c.Callee));
+                   .Any(e => e is IrReceive || e is IrCall c && blocking(c.Callee));
     }
 
     /// <summary>R34.9. Whether a statement of a program already analysed may block.</summary>
@@ -2673,6 +2685,7 @@ public static class Preamble
         module J = Pulse.Lib.CSharp.Jagged
         module L = Pulse.Lib.Conc.Lock
         module CT = Pulse.Lib.Conc.Thread
+        module MB = Pulse.Lib.CSharp.Mailbox
         """;
 }
 

@@ -23,7 +23,8 @@ all: $(CACHE_DIR)/PulseFacts.fst.checked $(CACHE_DIR)/StructFacts.fst.checked \
      $(CACHE_DIR)/TreeCursorFacts.fst.checked $(CACHE_DIR)/NullFacts.fst.checked \
      $(CACHE_DIR)/SliceFacts.fst.checked $(CACHE_DIR)/ExceptionFacts.fst.checked \
      $(CACHE_DIR)/JaggedFacts.fst.checked $(CACHE_DIR)/SharedFacts.fst.checked \
-     $(CACHE_DIR)/ThreadFacts.fst.checked
+     $(CACHE_DIR)/ThreadFacts.fst.checked \
+     $(CACHE_DIR)/MailboxFacts.fst.checked
 
 $(CACHE_DIR)/PulseFacts.fst.checked: PulseFacts.fst
 	@mkdir -p $(CACHE_DIR)
@@ -88,6 +89,10 @@ $(CACHE_DIR)/SharedFacts.fst.checked: SharedFacts.fst
 $(CACHE_DIR)/ThreadFacts.fst.checked: ThreadFacts.fst $(CACHE_DIR)/SharedFacts.fst.checked
 	@mkdir -p $(CACHE_DIR)
 	$(FSTAR_EXE) $(FSTAR_OPTIONS) $(LIB_OPTIONS) ThreadFacts.fst
+
+$(CACHE_DIR)/MailboxFacts.fst.checked: MailboxFacts.fst
+	@mkdir -p $(CACHE_DIR)
+	$(FSTAR_EXE) $(FSTAR_OPTIONS) $(LIB_OPTIONS) MailboxFacts.fst
 
 $(CACHE_DIR)/UserSpecFacts.fst.checked: UserSpecFacts.fst
 	@mkdir -p $(CACHE_DIR)
