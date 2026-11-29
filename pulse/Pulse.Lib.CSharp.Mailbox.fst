@@ -208,3 +208,93 @@ instance is_send_msg_value (#t: Type0) (x: t) : is_send (msg_value x) = FStar.Ta
 /// An array message: the array itself, owned outright (`iso`); the sender gives it up.
 let msg_array (#t: Type0) (a: A.array t) : slprop = exists* (s: Seq.seq t). A.pts_to a s
 instance is_send_msg_array (#t: Type0) (a: A.array t) : is_send (msg_array a) = FStar.Tactics.Typeclasses.solve
+
+(* ---- R36.10. Request/reply: `Ask<TReq, TResp>`, `Answer<T>` ---- *)
+
+/// A request and the channel its one reply goes back on. The reply channel has capacity 1:
+/// the server sends once and closes it, the client receives once.
+noeq type ask (a: Type0) (b: Type0) = { req: a; rep: C.chan b }
+
+/// The server's right to answer: the whole right to send on the reply channel, and half
+/// its handle. `reply` spends it; nothing else can, so a server that never drops one has
+/// answered every request it received (the translator refuses the drop, R36.10).
+let reply_right (#b: Type0) ([@@@mkey] r: C.chan b) : slprop =
+  C.chan_live r #(1.0R /. 2.0R) msg_value ** C.chan_open r #1.0R ** pure (C.capacity r == 1)
+
+/// The client's half: what `await` receives through, once.
+let answer (#b: Type0) ([@@@mkey] r: C.chan b) : slprop =
+  C.chan_live r #(1.0R /. 2.0R) msg_value
+
+/// An `Ask` message carries its reply right to the server.
+let msg_ask (#a #b: Type0) (x: ask a b) : slprop = reply_right x.rep
+
+instance is_send_msg_ask (#a #b: Type0) (x: ask a b) : is_send (msg_ask x) =
+  FStar.Tactics.Typeclasses.solve
+
+instance is_send_answer (#b: Type0) (r: C.chan b) : is_send (answer r) =
+  FStar.Tactics.Typeclasses.solve
+
+/// `outbox.Ask(x)`: a fresh reply channel, the request posted with its reply right, and
+/// the answer kept. A writer's post cannot fail, so the request is always delivered.
+divergent
+fn ask_post (#a #b: Type0) (#q: perm) (w: mailbox (ask a b)) (x: a)
+  preserves writer w #q msg_ask
+  returns   r: C.chan b
+  ensures   answer r
+{
+  let r = C.new_chan #b msg_value 1;
+  C.share r;
+  fold (reply_right r);
+  let m : ask a b = { req = x; rep = r };
+  rewrite (reply_right r) as (reply_right m.rep);
+  fold (msg_ask m);
+  post w m;
+  fold (answer r);
+  r
+}
+
+/// `answer.Await()`: the reply, once. `def` stands for a reply the channel never carried,
+/// which a server that answers every request (R36.10) never leaves it to.
+divergent
+fn await (#b: Type0) (r: C.chan b) (def: b)
+  requires answer r
+  returns  v: b
+{
+  unfold (answer r);
+  let res = C.recv_ok #_ #msg_value r def;
+  drop_ (if snd res then msg_value (fst res) else emp);
+  drop_ (C.chan_live r #(1.0R /. 2.0R) msg_value);
+  fst res
+}
+
+/// `ask.Reply(v)`: the one reply, then the channel closed. Spends the reply right.
+divergent
+fn reply (#a #b: Type0) (x: ask a b) (v: b)
+  requires msg_ask x
+{
+  unfold (msg_ask x);
+  unfold (reply_right x.rep);
+  fold (msg_value v);
+  C.send x.rep v;
+  C.close x.rep;
+  drop_ (C.chan_live x.rep #(1.0R /. 2.0R) msg_value);
+}
+
+/// What a receive of an `Ask` returns once the mailbox is complete. No code reads it (the
+/// loop breaks); it is a real value only because `receive` needs one of the message type.
+fn no_ask (#a #b: Type0) (x: a)
+  requires emp
+  returns  m: ask a b
+{
+  let r = C.new_chan #b msg_value 1;
+  drop_ (C.chan_live r #1.0R msg_value);
+  drop_ (C.chan_open r #1.0R);
+  let m : ask a b = { req = x; rep = r };
+  m
+}
+
+ghost fn drop_answer (#b: Type0) (r: C.chan b)
+  requires answer r
+{
+  drop_ (answer r)
+}

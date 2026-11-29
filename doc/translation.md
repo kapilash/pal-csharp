@@ -201,6 +201,7 @@ with the master of nightly-2026-10-31, with Z3 5.3.0. That build's installed
 | F99 | **Folding a predicate over a duplicable handle copies the handle, and a shared handle left at a block's end is dropped without being asked.** With `class_C__shared x r` in the context, `fold (exists* r. class_C__shared x r)` succeeds and the context still holds `class_C__shared x r`: the prover uses the `duplicable` instance instead of consuming the resource. So a `post_without_lend` negative (post the handle, then call a method) cannot fail, and `w.Post(x)` needs no `dup` of its own. Separately, a function or a loop body that ends holding `class_C__shared x r` verifies with no `drop_`, while one ending with `exists* p. B.pts_to b #p v` fails (Error 228). The emitter does not rely on the second: R36.5 drops a tail block's locals explicitly. | `test/pulse_facts/MailboxValFacts.fst:func_W_Run`, `post_keeps_handle`, verified. The drop was probed in scratch files (`drop_shared` verified, `drop_box_frac` failed). |
 | F100 | **An owned object's whole invariant is a sendable message, found by `solve`.** For R3.9's `class_C__inv x #p m` (one `B.pts_to` and a `pure`), `is_send (exists* m. class_C__inv x #1.0R m)` is proved by `FStar.Tactics.Typeclasses.solve`, through the definition. After `fold; MB.post`, a call on the object fails at the call (`Cannot prove: class_C__inv var_c _`), and folding the message from a half (`class_C__inv x #0.5R m`) fails at the fold. A receiver that opens the message can call a method requiring `class_C__inv var_c #p pre`, and knows the model's refinement. | `test/pulse_facts/MailboxIsoFacts.fst:func_W_Read`, `func_W_Send`, negatives `use_after_post`, `post_shared_half`, verified; `test/mailbox_actors:Packers`. |
 | F101 | **A tag is a shared handle: copied into threads, never counted, and told of completion.** With `tag g inv = exists* p. chan_live g #p inv ** pure (capacity g > 0)`, `dup` by a `duplicable` instance (`C.share`) copies a tag into two threads at `__start` with R34.10's wrappers unchanged. The creator `complete`s while both still run, and joins them afterwards. `post_tag` over `C.send_ok` returns a bool with `if ok then emp else inv x`, and `MB.unsent` drops the conditional. Completing with a tag fails (`Cannot prove: MB.writer var_tag _`), and writing an array after a tag posted it fails (`Cannot prove: A.pts_to var_b _`). Without `unsent`, `if (t0) { … } else { unfold (msg_array var_b); … }` verifies: the conditional is reduced on both branches, and opening the message in the `then` branch fails (`Cannot prove: MB.msg_array var_b`). | `test/pulse_facts/MailboxTagFacts.fst:func_W_Run`, `func_W_Offer`, `reclaim`, negatives `complete_by_tag`, `use_after_tag_post`, `reclaim_wrong_arm`, verified. pulse-conc `test/ChanClient.fst:send_ok_after_close`, `send_ok_ignored` (fails), verified. |
+| F102 | **A one-shot reply right is spent exactly by `reply`, and an answer exactly by `await`.** `ask_post` allocates a capacity-1 channel, posts `{req; rep}` with `reply_right rep` (the whole `chan_open`, half the handle) and returns `answer rep` (the other half). The server's loop opens nothing: `MB.reply var_ask v` takes `msg_ask var_ask` whole, sends once and closes. A second `reply` fails (`Cannot prove: MB.msg_ask var_ask`), and so does a second `await` (`Cannot prove: MB.answer var_answer`). `MB.no_ask` gives `receive` a default by allocating a channel and dropping its resources. | `test/pulse_facts/MailboxAskFacts.fst:func_W_Run`, `func_W_Echo`, negatives `reply_twice`, `await_twice`, verified. |
 
 F1 and F8 together **retire** the plan's original top risk: no `cont`-flag rotation and no
 auto-generated short-circuit invariants are needed. F2 introduces a new obligation
@@ -11543,3 +11544,54 @@ The forms are the three above: a local's initializer, an `if` condition and an e
 statement, and for an owned message only the `if`. A tag's `Post` anywhere else, and `Tag()`
 anywhere but a local's initializer, is **PALCS0764**. A tag in a field, a result, an array or a message is PALCS0763, as any
 endpoint is (R36.8). The probe is `test/pulse_facts/MailboxTagFacts.fst` (F101).
+
+### R36.10 Request/reply: `Ask<TReq, TResp>` and `Answer<T>`
+
+**Status: specified, probe verified (F102); not yet in the translator.**
+
+A request carries the one right to answer it:
+
+```csharp
+var (outbox, inbox) = Mailbox.Create<Ask<int, int>>(4);
+var answer = outbox.Ask(5);                 // client: post the request, keep the answer
+int r = answer.Await();                     // client: the one reply
+while (inbox.Receive(out var ask))          // server
+    ask.Reply(ask.Request);
+```
+
+```fstar
+noeq type ask a b = { req: a; rep: C.chan b }          (* the reply channel has capacity 1 *)
+let reply_right r = C.chan_live r #(1/2) msg_value ** C.chan_open r #1.0R ** pure (capacity r == 1)
+let answer r      = C.chan_live r #(1/2) msg_value
+let msg_ask x     = reply_right x.rep
+```
+
+`outbox.Ask(x)` is `MB.ask_post`: a fresh reply channel, the request posted with its reply
+right, and the answer returned. `answer.Await()` is `MB.await`: one `recv_ok`, then the
+answer is spent. `ask.Reply(v)` is `MB.reply`: one send, then `close`, spending the reply
+right. A second `Reply` finds no `msg_ask`, and a second `Await` finds no `answer`. Both fail
+in Pulse (F102). The receiver keeps `msg_ask var_ask` folded. The reply right is then one
+resource at the local's name, which `reply` takes whole, and `ask.Request` is `var_ask.req`,
+a field of a value.
+
+**Exactly once is the translator's check, not Pulse's.** Pulse's resources are affine, so a
+dropped reply right is not a Pulse error, and its client would wait forever. So the
+translator refuses to drop one. A received `ask` that reaches the end of its scope, on any
+path, with its reply right unspent is **PALCS0767**. This is the same kind of refusal as
+pal-go's never-drop list (a held lock): a translation refusal under §0, and it is stated as
+one, not as a proof. With it, a verified server that terminates its loop body has answered
+every request it received.
+
+A receive's default for an `Ask` is `MB.no_ask`, a request over a fresh channel, which no
+code reads (the loop breaks). It exists because `receive` takes a value of the message
+type. `Await`'s default is the response type's default, and a server that answers every
+request never leaves the channel to supply it. Partial correctness cannot rule out a server
+that never terminates.
+
+**For now:** `TReq` and `TResp` are value types (R36.4's `msg_value`). Only a writer can
+`Ask`: a writer's post cannot fail. A tag's post can, and then the reply right would come
+back to the client, which needs its own rule. `Ask(x)` and `Await()` are a local's
+initializer or a statement; `Reply` is a statement, on the received local. An `Ask` or
+`Answer` is not stored, returned or passed. Other forms are **PALCS0766**. A relation
+between the reply and the request ("the reply is twice the request") needs message
+predicates stated by the user (R36.8).
