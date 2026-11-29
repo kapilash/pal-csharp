@@ -544,6 +544,8 @@ public sealed class PulseEmitter(DiagnosticBag diagnostics)
                     new Provenance(Names.ClassLocked(sc.Name), decl.Loc),
                     new Provenance(Names.ClassShared(sc.Name), decl.Loc),
                     new Provenance(Names.ClassSharedDup(sc.Name), decl.Loc),
+                    // R36.4. Every shared class may be a message.
+                    new Provenance(Names.ClassMessage(sc.Name), decl.Loc),
                     .. sc.Observations.Select(o => new Provenance(Names.Observation(sc.Name, o.Name), o.Loc)),
                 ],
                 IrClass cl =>
@@ -1269,6 +1271,16 @@ public sealed class PulseEmitter(DiagnosticBag diagnostics)
         sb.AppendLine();
         sb.AppendLine($"instance is_send_{shared} (this: {Names.ClassType(c.Name)}) (r: {raw})");
         sb.AppendLine($"  : is_send ({shared} this r) =");
+        sb.AppendLine("  FStar.Tactics.Typeclasses.solve");
+        sb.AppendLine();
+
+        // R36.4. A shared object as a message: some copy of the handle. Folding it copies the
+        // sender's handle rather than spend it, because the handle is duplicable (F99).
+        var message = Names.ClassMessage(c.Name);
+        sb.AppendLine($"let {message} (x: {Names.ClassType(c.Name)}) : slprop =");
+        sb.AppendLine($"  exists* (r: {raw}). {shared} x r");
+        sb.AppendLine();
+        sb.AppendLine($"instance is_send_{message} (x: {Names.ClassType(c.Name)}) : is_send ({message} x) =");
         sb.AppendLine("  FStar.Tactics.Typeclasses.solve");
         sb.AppendLine();
 

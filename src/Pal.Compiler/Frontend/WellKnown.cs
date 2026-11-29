@@ -592,6 +592,13 @@ public sealed class WellKnown
     /// <summary>R36.2. <c>PalLang.MailboxReader&lt;T&gt;</c>.</summary>
     public static bool IsMailboxReader(ITypeSymbol? t) => FullName(t) == "PalLang.MailboxReader<T>";
 
+    /// <summary>
+    /// R36.4. Whether <paramref name="message"/>, the translation of <paramref name="type"/>,
+    /// has a message predicate. A class is shared when its symbol says so (R34.3).
+    /// </summary>
+    public bool SendableMessage(ITypeSymbol type, IrType message) =>
+        IrMailboxType.Sendable(message, _ => type is INamedTypeSymbol named && IsSharedClass(named));
+
     /// <summary>R36.2. Either endpoint of a mailbox.</summary>
     public static bool IsEndpoint(ITypeSymbol? t) => IsMailboxWriter(t) || IsMailboxReader(t);
 
@@ -659,7 +666,7 @@ public sealed class WellKnown
             // R36.3. An endpoint of a mailbox, when its message type has a predicate (R36.4);
             // otherwise no type, and PALCS0762 where it is written.
             case INamedTypeSymbol endpoint when IsEndpoint(endpoint):
-                return MapType(endpoint.TypeArguments[0]) is { } message && IrMailboxType.Sendable(message)
+                return MapType(endpoint.TypeArguments[0]) is { } message && SendableMessage(endpoint.TypeArguments[0], message)
                     ? new IrMailboxType(message, IsMailboxWriter(endpoint))
                     : null;
             // R35. One level of nesting: `T[][]` is a jagged array; `T[][][]` and deeper have

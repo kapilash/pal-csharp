@@ -78,7 +78,9 @@ public sealed partial class StmtLowerer
         if (target is not DeclarationExpressionSyntax { Designation: SingleVariableDesignationSyntax declared } ||
             model.GetDeclaredSymbol(declared) is not ILocalSymbol local)
             return ReceiveElsewhere(loc);
-        if (Message(local.Type, loc) is not { } message) return Nothing(loc);
+        // The reader's message type, not the local's: C# gives an `out var` of a class type
+        // its nullable form.
+        if (Message(receive.ContainingType.TypeArguments[0], loc) is not { } message) return Nothing(loc);
         if (Writes(local, node.Statement).Any())
         {
             diagnostics.Error("PALCS0761", loc,
@@ -108,11 +110,11 @@ public sealed partial class StmtLowerer
     /// <summary>R36.4. A message type with a predicate, or PALCS0762.</summary>
     private IrType? Message(ITypeSymbol type, IrLoc loc)
     {
-        if (known.MapType(type) is { } message && IrMailboxType.Sendable(message)) return message;
+        if (known.MapType(type) is { } message && known.SendableMessage(type, message)) return message;
         diagnostics.Error("PALCS0762", loc,
             $"A mailbox of `{type}` has no message rule. A message is a value of a primitive type, which " +
-            "carries nothing, or an array of one, which the receiver then owns outright " +
-            "(doc/translation.md R36.4).");
+            "carries nothing, an array of one, which the receiver then owns outright, or a shared " +
+            "object, of which the receiver gets a copy (doc/translation.md R36.4).");
         return null;
     }
 

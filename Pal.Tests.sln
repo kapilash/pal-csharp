@@ -88,7 +88,7 @@ Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "linkedlist", "test/linkedli
 EndProject
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "list_cursor", "test/list_cursor/list_cursor.csproj", "{B097205E-239D-E893-74F1-07E676FB22E6}"
 EndProject
-Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "mailbox", "test/mailbox/mailbox.csproj", "{EA3B5778-014B-EDB3-525A-10598F7AC69B}"
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "mailbox_actors", "test/mailbox_actors/mailbox_actors.csproj", "{16A58701-99D5-A9CA-729C-705656B71188}"
 EndProject
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "nested_class", "test/nested_class/nested_class.csproj", "{4B9AED7B-53B3-557E-9D59-BBB72BD45910}"
 EndProject
@@ -338,10 +338,10 @@ Global
 		{B097205E-239D-E893-74F1-07E676FB22E6}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{B097205E-239D-E893-74F1-07E676FB22E6}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{B097205E-239D-E893-74F1-07E676FB22E6}.Release|Any CPU.Build.0 = Release|Any CPU
-		{EA3B5778-014B-EDB3-525A-10598F7AC69B}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
-		{EA3B5778-014B-EDB3-525A-10598F7AC69B}.Debug|Any CPU.Build.0 = Debug|Any CPU
-		{EA3B5778-014B-EDB3-525A-10598F7AC69B}.Release|Any CPU.ActiveCfg = Release|Any CPU
-		{EA3B5778-014B-EDB3-525A-10598F7AC69B}.Release|Any CPU.Build.0 = Release|Any CPU
+		{16A58701-99D5-A9CA-729C-705656B71188}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{16A58701-99D5-A9CA-729C-705656B71188}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{16A58701-99D5-A9CA-729C-705656B71188}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{16A58701-99D5-A9CA-729C-705656B71188}.Release|Any CPU.Build.0 = Release|Any CPU
 		{4B9AED7B-53B3-557E-9D59-BBB72BD45910}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{4B9AED7B-53B3-557E-9D59-BBB72BD45910}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{4B9AED7B-53B3-557E-9D59-BBB72BD45910}.Release|Any CPU.ActiveCfg = Release|Any CPU

@@ -1,6 +1,6 @@
 // EXPECT: PALCS0762
-// R36.4. A message is a value or an array of values. An object would need its invariant
-// carried with it, which is not yet a message rule.
+// R36.4. A message is a value, an array of values or a shared object. An owned object would
+// need its invariant carried with it, which is not yet a message rule.
 using PalLang;
 
 public sealed class Parcel

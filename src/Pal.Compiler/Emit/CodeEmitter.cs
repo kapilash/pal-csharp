@@ -2535,10 +2535,21 @@ public sealed class CodeEmitter(
                 Line($"let {binder} = fst {res};");
                 Line($"rewrite ({inv} (fst {res})) as ({inv} {binder});");
                 Line($"unfold ({inv} {binder});");
+                _received = null;
+                // A shared object received holds some handle, as a constructor's result does,
+                // and is bound the way R34.6 binds that one.
+                if (rd.Type is IrClassType received)
+                {
+                    var raw = FreshValue(rd.Name);
+                    var handle = new Slot(rd.Name, received, SlotKind.Shared, binder) { Index = raw };
+                    Line($"with {raw}. assert ({handle.Resource(raw)});");
+                    _slots[rd.Name] = handle;
+                    _objectLocals.Add(handle);
+                    return;
+                }
                 var message = new Slot(rd.Name, rd.Type, rd.Type is IrArrayType ? SlotKind.Array : SlotKind.Value, binder);
                 _slots[rd.Name] = message;
                 if (message.Kind == SlotKind.Array) _objectLocals.Add(message);
-                _received = null;
                 return;
             }
 
@@ -5010,7 +5021,9 @@ public sealed class CodeEmitter(
             case IrReceive rc when Endpoint(rc.Reader) is { } rr:
             {
                 var res = Fresh();
-                var fallback = rc.Message is IrArrayType ? "A.null" : Default(rc.Message);
+                // What a receive returns when the mailbox is complete. No code reads it: the
+                // loop breaks.
+                var fallback = rc.Message switch { IrArrayType => "A.null", IrClassType => "B.null", _ => Default(rc.Message) };
                 Line($"let {res} = MB.receive #_ #{Types.MessageInv(rc.Message)} {rr.Binder} {fallback};");
                 _received = res;
                 return $"(snd {res})";

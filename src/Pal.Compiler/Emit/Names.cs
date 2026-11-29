@@ -105,6 +105,8 @@ public static class Names
     /// </summary>
     public static string ThreadWrapper(string method, string part) => Function(method) + "__" + part;
     public static string ClassSharedDup(string name) => "class_" + name + "__dup";
+    /// <summary>R36.4. A shared class's message predicate: some copy of the handle.</summary>
+    public static string ClassMessage(string name) => "class_" + name + "__message";
     /// <summary>R34.4. The guarded cell's field: `'` is legal in F* and not in C#, so no field collides.</summary>
     public const string SharedCell = "fld_'cell";
     /// <summary>The cell's field as <see cref="ClassProjection"/> takes it (it adds the `fld_` prefix).</summary>
@@ -516,11 +518,15 @@ public static class Types
 
     /// <summary>
     /// R36.4. A message type's predicate: a value carries nothing, an array is owned
-    /// outright. Which types have one is <see cref="IrMailboxType.Sendable"/>'s answer.
+    /// outright, a shared object is a copy of its handle. Which types have one is
+    /// <see cref="IrMailboxType.Sendable"/>'s answer, so a class here is a shared one.
     /// </summary>
-    public static string MessageInv(IrType message) => message is IrArrayType a
-        ? $"(MB.msg_array #{Atom(a.Element)})"
-        : $"(MB.msg_value #{Atom(message)})";
+    public static string MessageInv(IrType message) => message switch
+    {
+        IrArrayType a => $"(MB.msg_array #{Atom(a.Element)})",
+        IrClassType k => $"{Names.ClassModule(k.Name)}.{Names.ClassMessage(k.Name)}",
+        _ => $"(MB.msg_value #{Atom(message)})",
+    };
 
     /// <summary>
     /// A type in argument position. An application binds tighter than nothing at all, so
