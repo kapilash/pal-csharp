@@ -10462,9 +10462,11 @@ critical section, and clients that pass, call and create shared objects) and
 `test/thread_bodies` (threads that own an array or an object, share an object, run an
 instance method, return a value, and are created and joined in a loop), each with its
 variant. There are
-five `test/pulse_refusals` cases (`Shared*`, `Thread*`) and eighteen `test/diagnostics`
-cases. **Not yet:** the constructor escape rule (PALCS0746, R34.8), guarded fields of
-array or class type (refused for now), and threads given a recursive structure, whose
+five `test/pulse_refusals` cases (`Shared*`, `Thread*`) and twenty-four `test/diagnostics`
+cases, six of them the constructor escape rule (`SharedCtor*`, PALCS0746, R34.8). A shared
+constructor's body is still only writes of its own fields from parameters and constants:
+reading a field there is refused (PALCS0400), as is any other statement (PALCS0001).
+**Not yet:** guarded fields of array or class type (refused for now), and threads given a recursive structure, whose
 `is_send` instance has to be proved by recursion (R34.10). This section preceded the emitter, per §0 rule 1.
 The Pulse library it targets exists and verifies: `Pulse.Lib.Conc.Lock` and
 `Pulse.Lib.Conc.Thread`, vendored from `pulse-conc`. `test/pulse_facts/SharedFacts.fst`
@@ -10744,11 +10746,15 @@ returns, provided the constructor does not let `this` escape. So:
   that carry no `this` token are refused by the same test: `Bump()`,
   `new Thread(Bump)`, and `() => _count++`, whose closure captures `this`.
 
-  It is implemented in the lowering, not beside it (rule 3a). Before publication a shared
-  constructor has no slot for `this` as a value, because the handle does not exist yet,
-  and only the field-access lowering knows how to reach the frozen record and the guarded
-  cell. A use the allow-list missed would find nothing to lower to and stop there, rather
-  than being translated by a second analysis that disagreed with the first.
+  It is one walk of the constructor's operation tree (`Frontend/Publication.cs`), made
+  before the body is lowered, and it is the only question asked (rule 3a): nothing else
+  decides whether `this` may be used. It reports each refused reference, and a
+  constructor with one is not lowered. What the walk admits is backed by the lowering
+  itself: before publication a shared constructor has no slot for `this` as a value,
+  because the handle does not exist yet, so a use the allow-list missed would find nothing
+  to lower to and be refused there (PALCS0400 or PALCS0001), never translated. `Wait()` and
+  `Release()` name `this` only as the receiver of the lock *field*, which the allow-list
+  admits, so the walk refuses them by name.
 
   C# closes the remaining routes itself. A field initialiser cannot name `this` (CS0027),
   nor can a `: base(…)` or `: this(…)` argument. A class's `this` cannot be passed by

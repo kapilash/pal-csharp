@@ -2931,6 +2931,11 @@ public static partial class FrontendPass
         // On any other method both are kept, and the pair is refused (PALCS0503).
         var verbatim = Declarations.Has(symbol, known.PulseBodyAttribute) &&
                        (Declarations.Has(symbol, known.SpecAttribute) || Declarations.Has(symbol, known.LemmaAttribute));
+        // R34.8. Before publication `this` reaches only its own fields; the check runs before
+        // the body is lowered, so a refused use never reaches a lowering that has no slot for it.
+        if (symbol is { MethodKind: MethodKind.Constructor, ContainingType: { } built } && known.IsSharedClass(built) &&
+            !admitted && !Publication.Check(candidate.Syntax, model, built, diagnostics))
+            return null;
         var body = admitted || verbatim || implemented ? null : LowerBody(candidate.Syntax, lowerer);
 
         // Body-level contracts (surface option A2) lead the body and are equivalent to
