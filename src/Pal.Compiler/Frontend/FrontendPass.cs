@@ -1557,6 +1557,14 @@ public static partial class FrontendPass
                     "section does either: nothing owns it (doc/translation.md R34.3).");
                 ok = false;
             }
+            else if (f.Type is IArrayTypeSymbol)
+            {
+                diagnostics.Error("PALCS0742", At(f),
+                    $"`{symbol.Name}.{f.Name}` is a `readonly` array without `[GuardedBy]`. `readonly` freezes " +
+                    "the reference, not the contents, and the object is shared, so any thread holding it could " +
+                    $"write them: nothing owns them. Mark it `[GuardedBy(\"{lockName ?? "…"}\")]` (doc/translation.md R34.3).");
+                ok = false;
+            }
         }
         foreach (var p in symbol.GetMembers().OfType<IPropertySymbol>().Where(p => !p.IsStatic && IsAuto(p) && p.SetMethod is not null))
         {

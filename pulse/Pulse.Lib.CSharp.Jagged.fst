@@ -61,6 +61,27 @@ unfold
 let full (#t: Type0) (a: A.array (A.array t)) (#[T.exact (`1.0R)] p: perm) (m: model t) : slprop =
   pts_to a #p m (all (Seq.length m))
 
+
+(* ------------------------------ sending to another thread ------------------------------ *)
+
+/// R34.5. A jagged array may be handed to another thread, or be owned by a lock: every
+/// piece of it is, so the whole is. `rows` is a recursion, and so is the proof.
+let is_send_slot (#t: Type0) (r: row t) (p: perm) (owned: bool) : is_send (slot r p owned) =
+  if owned then (NA.is_send_pts_to (fst r) #p (snd r) <: is_send (slot r p owned))
+  else (is_send_placeless emp <: is_send (slot r p owned))
+
+let rec is_send_rows (#t: Type0) (p: perm) (m: model t) (own: Seq.seq bool) (k: nat)
+  : Tot (is_send (rows p m own k)) (decreases (Seq.length m - k))
+  = if k < Seq.length m && k < Seq.length own
+    then (is_send_star _ _ #(is_send_slot (Seq.index m k) p (Seq.index own k)) #(is_send_rows p m own (k + 1))
+           <: is_send (rows p m own k))
+    else (is_send_placeless emp <: is_send (rows p m own k))
+
+instance is_send_pts_to (#t: Type0) (a: A.array (A.array t)) (#p: perm) (m: model t) (own: Seq.seq bool)
+  : is_send (pts_to a #p m own) =
+  is_send_star _ _ #(A.is_send_pts_to a #p (refs m))
+    #(is_send_star _ _ #(is_send_placeless (pure (Seq.length own == Seq.length m))) #(is_send_rows p m own 0))
+
 (* ------------------------------ rows: unfolding and framing ------------------------------ *)
 
 let rows_cons (#t: Type0) (p: perm) (m: model t) (own: Seq.seq bool) (k: nat)

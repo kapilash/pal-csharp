@@ -1144,15 +1144,20 @@ public sealed class PulseEmitter(DiagnosticBag diagnostics)
     /// </summary>
     private string EmitSharedClass(IrClass c)
     {
-        var guarded = c.Fields.Where(f => f.GuardedBy is not null).ToImmutableArray();
-        var frozenFields = c.Fields.Where(f => f.GuardedBy is null && f.Type is not IrLockType).ToImmutableArray();
+        var guarded = c.Fields.Where(f => f.InCell).ToImmutableArray();
+        var frozenFields = c.Fields.Where(f => !f.InCell && f.Type is not IrLockType).ToImmutableArray();
+        var lockOwned = c.Fields.Where(f => f.IsLockOwnedArray).ToImmutableArray();
         var lockField = c.Fields.First(f => f.Type is IrLockType);
         string Local(string t) => t.Replace(Names.ClassModule(c.Name) + ".", "");
 
         foreach (var f in guarded.Where(f => f.Type is IrArrayType or IrClassType))
             diagnostics.Error("PALCS0001", f.Loc,
-                $"The guarded field `{c.Name}.{f.Name}` owns a resource; a guarded field of array or " +
-                "class type is not supported yet (doc/translation.md §34, Not yet).");
+                f.Type is IrClassType
+                    ? $"The guarded field `{c.Name}.{f.Name}` owns an object; a guarded field of class " +
+                      "type is not supported yet (doc/translation.md §34, Not yet)."
+                    : $"The guarded array field `{c.Name}.{f.Name}` is not supported unless it is `readonly` " +
+                      "and not nullable: the lock owns the contents, through a reference that never changes " +
+                      "(doc/translation.md R34.5).");
 
         var sb = new StringBuilder();
         sb.AppendLine($"module {Names.ClassModule(c.Name)}");
@@ -1199,11 +1204,19 @@ public sealed class PulseEmitter(DiagnosticBag diagnostics)
         foreach (var f in guarded)
             scope.Bind(f.Name, new Term($"g.{Names.Field(f.Name)}", MethodPlan.KindOf(f.Type), f.Type));
         foreach (var f in frozenFields)
-            scope.Bind(f.Name, new Term($"frz.{Names.FrozenField(f.Name)}", MethodPlan.KindOf(f.Type), f.Type));
-        var clauses = c.Invariants.Select(i => _spec.AsProp(_spec.Emit(i, scope))).ToList();
+            scope.Bind(f.Name, new Term(
+                // R34.5. A lock-owned array's name denotes its contents, as R3.10a's does.
+                f.IsLockOwnedArray ? Names.Contents(f.Name) : $"frz.{Names.FrozenField(f.Name)}",
+                MethodPlan.KindOf(f.Type), f.Type));
+        var clauses = lockOwned.Select(f => $"Seq.length {Names.Contents(f.Name)} <= 2147483647")
+            .Concat(c.Invariants.Select(i => _spec.AsProp(_spec.Emit(i, scope)))).ToList();
+        var contents = string.Concat(lockOwned.Select(f =>
+            $" ({Names.Contents(f.Name)}: {Local(Types.Contents((IrArrayType)f.Type))})"));
         sb.AppendLine($"let {Names.ClassLocked(c.Name)} (frz: {frozen}) : slprop =");
-        sb.AppendLine($"  exists* (g: {guardedType}).");
+        sb.AppendLine($"  exists* (g: {guardedType}){contents}.");
         sb.AppendLine($"    B.pts_to frz.{Names.FrozenCell} g **");
+        foreach (var f in lockOwned)
+            sb.AppendLine($"    {LockOwnedResource(f, $"frz.{Names.FrozenField(f.Name)}", Names.Contents(f.Name))} **");
         sb.AppendLine($"    pure ({SpecEmitter.Conjunction(clauses.DefaultIfEmpty("True").ToList())})");
         sb.AppendLine();
         sb.AppendLine($"instance is_send_{Names.ClassLocked(c.Name)} (frz: {frozen}) : is_send ({Names.ClassLocked(c.Name)} frz) =");
@@ -1256,6 +1269,10 @@ public sealed class PulseEmitter(DiagnosticBag diagnostics)
         }
         return sb.ToString();
     }
+
+    /// <summary>R34.5. The resource a lock-owned array field contributes, at a reference and its contents.</summary>
+    internal static string LockOwnedResource(IrFieldDecl f, string reference, string value) =>
+        IrArrayType.Jagged(f.Type) ? $"J.full {reference} {value}" : $"A.pts_to {reference} {value}";
 
     private string EmitPlainClass(IrClass c)
     {

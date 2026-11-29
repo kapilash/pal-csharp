@@ -20,6 +20,13 @@ module T = FStar.Tactics
 let pts_to (#t: Type0) ([@@@mkey] a: A.array t) (#[T.exact (`1.0R)] p: perm) (s: Seq.seq t) : slprop =
   if A.is_null a then pure (s == Seq.empty #t) else A.pts_to a #p s
 
+
+/// R34.5. A nullable array may be handed to another thread: a null one owns nothing, and a
+/// non-null one is `A.pts_to`, which is sendable.
+instance is_send_pts_to (#t: Type0) (a: A.array t) (#p: perm) (s: Seq.seq t) : is_send (pts_to a #p s) =
+  if A.is_null a then (is_send_placeless (pure (s == Seq.empty #t)) <: is_send (pts_to a #p s))
+  else (A.is_send_pts_to a #p s <: is_send (pts_to a #p s))
+
 ghost
 fn elim (#t: Type0) (a: A.array t) (#p: perm) (#s: Seq.seq t)
   requires pts_to a #p s

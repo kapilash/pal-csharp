@@ -1024,6 +1024,15 @@ public sealed record IrFieldDecl(IrLoc Loc, string Name, IrType Type)
 
     /// <summary>R34.3. A <c>readonly</c> field: written only by the constructor.</summary>
     public bool IsReadOnly { get; init; }
+
+    /// <summary>
+    /// R34.5. A <c>[GuardedBy] readonly</c> array field: its reference is in the frozen record
+    /// and its contents are owned by the lock. The one place this is decided (§0 rule 3a).
+    /// </summary>
+    public bool IsLockOwnedArray => GuardedBy is not null && IsReadOnly && Type is IrArrayType && !IsNullableArray;
+
+    /// <summary>R34.4. A field held in the guarded cell: guarded, and not a lock-owned array.</summary>
+    public bool InCell => GuardedBy is not null && !IsLockOwnedArray;
 }
 
 /// <summary>One argument of a recursive class's model constructor (R10.5).</summary>

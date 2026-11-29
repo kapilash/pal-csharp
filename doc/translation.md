@@ -194,6 +194,7 @@ with the master of nightly-2026-10-31, with Z3 5.3.0. That build's installed
 | F92 | **An iterated `**` over slots with a ghost ownership flag per slot** supports moving one row out (`take`), back (`restore`, `write`), and checking at a boundary that no slot is empty (`close`), all by recursion on the slot index with no axiom. A second `take` of one slot, a use of a row after writing it into a slot, and an empty slot at `close` each fail in Pulse at that operation. | `pulse/Pulse.Lib.CSharp.Jagged.fst`, verified; `test/pulse_facts/JaggedFacts.fst`, three positives and three `expect_failure` negatives, each confirmed alone. Relied on by §35. |
 | F93 | **A shared class's image verifies as R34.4–R34.10 state it**, with one correction found by hand-executing them: the lock invariant is stated about the record *without* the lock (`class_C__frozen`), because `L.new_lock` spends the invariant before the record that holds the lock can exist. The handle `exists* p. B.pts_to this #p r ** L.lock_alive …` is duplicable by `B.share`/`L.share` and sendable by instance resolution alone, so two threads can each be given a copy and joined. A guarded field written without the lock, a release that breaks the invariant, and a release without the lock each fail at that operation. | `test/pulse_facts/SharedFacts.fst`: the constructor, `TryBump`, a two-thread client, and three `expect_failure` negatives, each confirmed alone. Relied on by §34. |
 | F94 | **A thread is three ordinary calls of wrappers built from its body's signature** (R34.10): `__thread` preserves the body's precondition, which fixes the ghost values the thread's type mentions without the caller naming any; `__start` `dup`s a shared handle and starts; `__join` joins and drops the extra handle. `CT.create` does not accept a lambda (`fun () -> M a` is an F\* term of type `unit`), so the body is a named `divergent fn` taking `()` last. A C# array is sendable through `Pulse.Lib.CSharp.Array.Base.is_send_pts_to`, Pulse's array instance on its storage; without it `CT.create` fails with *Could not solve typeclass constraint*. Writing an array while a thread owns it fails at the write, on `A.pts_to`. | `test/pulse_facts/ThreadFacts.fst`: an array-owning and a handle-sharing thread body, their wrappers, a client that runs both and reads the array after `Join()`, and the race as an `expect_failure` negative, confirmed alone. Relied on by R34.10. |
+| F95 | **A lock owns a guarded array through a reference in the frozen record, not in the guarded cell** (R34.5). With the reference in the cell, a critical section `if (ok) { _items[_count] = v; _count = _count + 1; }` fails at the `fold` before `Release()`: the context holds `A.pts_to g.fld_items _` while the invariant asks for `A.pts_to (match ok with true -> { g with count = … } \| false -> g).fld_items _`. Moving the reference to the frozen record (`[GuardedBy] readonly`), the same method verifies unchanged. The constructor then needs one `rewrite` from the allocated local to `frz.frz_items`. `J.full` and `NullableArray.pts_to` are `is_send` by a proof (recursion over `rows`), so a lock may own a jagged array. | Hand-edited translations of a bounded stack (`int[]`) and a pool (`byte[]?[]`), both verified; then `test/shared_pool`. Instances in `Pulse.Lib.CSharp.Jagged` and `NullableArray`. |
 
 F1 and F8 together **retire** the plan's original top risk: no `cont`-flag rotation and no
 auto-generated short-circuit invariants are needed. F2 introduces a new obligation
@@ -10456,17 +10457,21 @@ allocate) are the case.
 
 ## 34. Threads and locks
 
-**Status: implemented for shared classes with scalar guarded fields, and for threads**
-(R34.2–R34.10). The acceptance tests are `test/shared_class` (a class, its constructor, a
+**Status: implemented for shared classes with scalar guarded fields and `readonly` guarded
+array and jagged fields, and for threads** (R34.2–R34.10). The acceptance tests are `test/shared_class` (a class, its constructor, a
 critical section, and clients that pass, call and create shared objects) and
 `test/thread_bodies` (threads that own an array or an object, share an object, run an
 instance method, return a value, and are created and joined in a loop), each with its
-variant. There are
-five `test/pulse_refusals` cases (`Shared*`, `Thread*`) and twenty-four `test/diagnostics`
+variant. `test/shared_pool` is a buffer pool, with a guarded free list of type `byte[]?[]`.
+There are
+seven `test/pulse_refusals` cases (`Shared*`, `Thread*`) and twenty-six `test/diagnostics`
 cases, six of them the constructor escape rule (`SharedCtor*`, PALCS0746, R34.8). A shared
 constructor's body is still only writes of its own fields from parameters and constants:
 reading a field there is refused (PALCS0400), as is any other statement (PALCS0001).
-**Not yet:** guarded fields of array or class type (refused for now), and threads given a recursive structure, whose
+**Not yet:** guarded fields of class type, and guarded array fields that are not
+`readonly` (refused for now). An `[Invariant]` over `readonly` fields alone holds only
+inside a critical section, although nothing can change it; a pool that allocates outside
+the lock cannot use it there. and threads given a recursive structure, whose
 `is_send` instance has to be proved by recursion (R34.10). This section preceded the emitter, per §0 rule 1.
 The Pulse library it targets exists and verifies: `Pulse.Lib.Conc.Lock` and
 `Pulse.Lib.Conc.Thread`, vendored from `pulse-conc`. `test/pulse_facts/SharedFacts.fst`
@@ -10554,8 +10559,13 @@ instance field must be either `[GuardedBy]` or `readonly`:
 | the lock, `readonly` | anywhere | the frozen record |
 | `readonly` | anywhere; written only by the constructor | the frozen record |
 | `[GuardedBy("_gate")]` | only between `_gate.Wait()` and `_gate.Release()` | the guarded cell, owned by the lock |
+| `[GuardedBy("_gate")] readonly`, of type `T[]` or `T[][]` | the reference anywhere; the contents only between `Wait()` and `Release()` | the reference in the frozen record; the contents owned by the lock (R34.5) |
 
-A mutable field that is neither is **PALCS0742**. It has no ownership story: the object
+A mutable field that is neither is **PALCS0742**. So is a `readonly` array field without
+`[GuardedBy]`: `readonly` freezes the reference, not the contents, and the contents are
+then written by whichever thread holds the object, so nothing owns them. A `[GuardedBy]`
+array field that is not `readonly` is refused for now (PALCS0001): R34.5 says why the
+reference has to be frozen. It has no ownership story: the object
 is shared, so no thread owns it, and the field is not behind the lock, so no critical
 section owns it either. This is a translation refusal in the sense of §0 (a field with no
 ownership story), not a prediction of what the prover will say.
@@ -10625,6 +10635,33 @@ let class_C__locked (f: class_C__frozen) : slprop =
 ```
 
 It is R3.10's invariant with the frozen record as a parameter instead of an existential.
+
+**A guarded array field** is `[GuardedBy] readonly`, and contributes its contents exactly
+as R3.10a has an owned class's array field contribute them, with the reference read from
+the frozen record:
+
+```fstar
+  exists* (g: class_C__guarded) (contents_f: Seq.seq ⟦T⟧) (contents_j: J.model ⟦U⟧).
+    B.pts_to frz.frz_cell g **
+    A.pts_to frz.frz_f contents_f **                (* T[]   *)
+    J.full frz.frz_j contents_j **                  (* U[][] *)
+    pure (Seq.length contents_f <= 2147483647 /\ Seq.length contents_j <= 2147483647 /\ …)
+```
+
+The field name denotes its contents in `[Invariant]` clauses (R3.10a, R35.2), and a
+critical section reads and writes the array through `r.fld_f`, the record read at entry.
+The reference has to be in the frozen record, not the guarded cell (F95). In the cell,
+the conjunct would be `A.pts_to g.fld_f c`, about a projection of the cell's value. After
+an `if` whose arm writes a scalar guarded field, that value is a `match` on the condition,
+and Pulse cannot find `A.pts_to` of a projection of a `match`. This is §35's join problem,
+and it would arise in every critical section with a branch, which includes a pool's
+`Rent`. A frozen reference is never rewritten, so no join can change it.
+
+A lock may own the contents only if they can be sent to another thread. A flat array is
+sendable because `Pulse.Lib.CSharp.Array` has an `is_send` instance for `pts_to`. A jagged
+array is sendable because `Pulse.Lib.CSharp.Jagged` proves an instance for `pts_to` by
+recursion over its rows, using an instance for `NullableArray.pts_to`. Both are proved,
+not assumed.
 An `[Invariant]` clause may name guarded fields and `readonly` fields. The readonly
 fields are read from `f`, so `0 <= _count && _count <= _limit` relates the guarded state
 to a constant of the object.
@@ -10723,6 +10760,11 @@ the guarded fields written into a freshly allocated `fld_cell`. The lock is crea
   fold (class_C__shared this r);
   this
 ```
+
+A guarded array field's resource is stated of the local the constructor allocated it
+into, and the invariant states it of the frozen record's field, so before the `fold` it is
+moved there by `with c. rewrite (A.pts_to a c) as (A.pts_to f.frz_f c)` (`J.full` for a
+jagged field). This is the same step the constructor already takes for the guarded cell.
 
 This moves the C# `new SemaphoreSlim(1, 1)` from the field initialiser (which runs first)
 to the constructor's exit. It is the one place in §34 where emitted Pulse does not follow
@@ -10938,7 +10980,7 @@ used by anything §34 accepts.
 **Status: implemented for parameters, results, locals and fields** (R35.1–R35.8): the
 acceptance tests are `test/jagged_array` and `test/jagged_field`, each with its variant,
 five `test/pulse_refusals` cases (`Jagged*`) and two `test/diagnostics` cases. **Not
-yet:** `[GuardedBy]` jagged fields (which wait on §34), a loop with a jagged array live
+yet:** a loop with a jagged array live
 across it, and a row passed as a call argument. The library is `Pulse.Lib.CSharp.Jagged`, and
 `test/pulse_facts/JaggedFacts.fst` is the hand-executed image of the rules (F90–F92).
 
@@ -11123,7 +11165,7 @@ holds (`var b = a[i]; a[i][0] = 1;`) fails for the same reason: the slot is a ho
   split and rejoin it with `J.share` and `J.gather`, which act on every row at once;
   `J.gather` is stated for two `full` halves, which is the only state a folded invariant
   holds it in.
-* **A `[GuardedBy]` jagged field** (R34.5) does the same inside the lock invariant. The
+* **A `[GuardedBy] readonly` jagged field** (R34.5) does the same inside the lock invariant. The
   `fold` before `Release()` is a boundary, so a critical section that moves a row out
   must fill the slot (with `null` or another row) before it releases the lock. That is
   exactly what a pool's `Rent` does.

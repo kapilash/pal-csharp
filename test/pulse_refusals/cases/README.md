@@ -75,6 +75,8 @@ a third of it.
 | `SharedWriteUnlocked` | A guarded field of a shared object is written only between `Wait()` and `Release()` (R34.7). |
 | `SharedReleaseBroken` | `Release()` re-establishes the class's `[Invariant]` for the next thread (R34.7). |
 | `SharedReleaseUnheld` | `Release()` follows this thread's own `Wait()` (R34.7). |
+| `SharedArrayUnlocked` | A guarded array's contents are written only between `Wait()` and `Release()`; its reference is readable anywhere (R34.5). |
+| `SharedPoolHole` | A row moved out of a lock-owned jagged array leaves a hole that must be filled before `Release()` (R34.5, R35.8). |
 | `ThreadRace` | An array a thread owns is not used between `Start()` and `Join()` (R34.10). |
 | `ThreadNotJoined` | What a thread was given is not handed back by a method that never joins it (R34.10). |
 

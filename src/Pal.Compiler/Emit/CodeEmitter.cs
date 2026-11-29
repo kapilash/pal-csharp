@@ -377,7 +377,7 @@ public sealed class CodeEmitter(
                 if (IsObjectBinder(text) ||
                     method.ReturnType is IrArrayType && System.Text.RegularExpressions.Regex.IsMatch(text, @"^[A-Za-z_][\w']*$"))
                 {
-                    if (_objectLocals.FirstOrDefault(l => l.Binder == text) is { Index: not null } ix)
+                    if (_objectLocals.FirstOrDefault(l => l.Binder == text) is { Kind: SlotKind.Object, Index: not null } ix)
                         Forget(ix);
                     CloseObjects(method, plan, text);
                     Line(text);
@@ -553,9 +553,18 @@ public sealed class CodeEmitter(
         var module = Names.ClassModule(built.Name);
         string P(string field) => $"{module}.{Names.Field(field)}";
         string Value(IrFieldDecl f) => values.TryGetValue(f.Name, out var v) && v != "" ? v : Default(f.Type);
-        var guarded = decl.Fields.Where(f => f.GuardedBy is not null).ToList();
-        var frozen = decl.Fields.Where(f => f.GuardedBy is null && f.Type is not IrLockType).ToList();
+        var guarded = decl.Fields.Where(f => f.InCell).ToList();
+        var frozen = decl.Fields.Where(f => !f.InCell && f.Type is not IrLockType).ToList();
         var lockField = decl.Fields.First(f => f.Type is IrLockType);
+        // R34.8. A lock-owned array is built by the constructor, which owns it until the fold.
+        foreach (var f in decl.Fields.Where(f => f.IsLockOwnedArray && !(values.TryGetValue(f.Name, out var v) && v != "")))
+        {
+            diagnostics.Error("PALCS0001", f.Loc,
+                $"The guarded array field `{built.Name}.{f.Name}` is not assigned by this constructor. " +
+                "The lock owns its contents from the moment it is created, so the constructor must give it " +
+                "an array (doc/translation.md R34.8).");
+            return;
+        }
 
         var init = $"({{ {string.Join("; ", guarded.Select(f => $"{P(f.Name)} = {Value(f)}"))} }} <: {module}.{Names.ClassGuarded(built.Name)})";
         var cell = Fresh();
@@ -565,6 +574,14 @@ public sealed class CodeEmitter(
             .Concat(frozen.Select(f => $"{module}.{Names.FrozenField(f.Name)} = {Value(f)}"));
         Line($"let {frz} : {module}.{Names.ClassFrozen(built.Name)} = {{ {string.Join("; ", frozenFields)} }};");
         Line($"rewrite (B.pts_to {cell} {init}) as (B.pts_to {frz}.{module}.{Names.FrozenCell} {init});");
+        // R34.8. Each lock-owned array's resource moves from the local it was built in to the
+        // frozen record's field, which is where the invariant states it.
+        foreach (var f in decl.Fields.Where(f => f.IsLockOwnedArray))
+        {
+            var c = Fresh();
+            Line($"with {c}. rewrite ({PulseEmitter.LockOwnedResource(f, values[f.Name], c)}) " +
+                 $"as ({PulseEmitter.LockOwnedResource(f, $"{frz}.{module}.{Names.FrozenField(f.Name)}", c)});");
+        }
         var locked = $"{module}.{Names.ClassLocked(built.Name)}";
         Line($"fold ({locked} {frz});");
         var gate = Fresh();
@@ -2591,6 +2608,18 @@ public sealed class CodeEmitter(
                 // of pure equality will let the frame rule find `inv var_c _` (Error 228).
                 if (d.Init is IrCall { Kind: CalleeKind.Method } call) Call(call, binder);
                 else Line($"let {binder} = {Expr(d.Init)};");
+
+                // R34.6. A local holding a shared object holds its handle, at the raw record
+                // the handle names, which is bound here so the rest of the method can read it.
+                if (PulseEmitter.IsShared(oc))
+                {
+                    var raw = FreshValue(d.Name);
+                    var handle = new Slot(d.Name, oc, SlotKind.Shared, binder) { Index = raw };
+                    Line($"with {raw}. assert ({handle.Resource(raw)});");
+                    _slots[d.Name] = handle;
+                    _objectLocals.Add(handle);
+                    return;
+                }
 
                 var local = new Slot(d.Name, oc, SlotKind.Object, binder);
                 _slots[d.Name] = local;
@@ -5086,7 +5115,7 @@ public sealed class CodeEmitter(
                                                        ss.Kind == SlotKind.Shared && ss.Type is IrClassType sk:
             {
                 var rec = SharedRecord(ss);
-                if (SharedField(sk, sf.Field) is { GuardedBy: not null })
+                if (SharedField(sk, sf.Field) is { InCell: true })
                 {
                     var g = Fresh();
                     Line($"let {g} = B.op_Bang {rec}.{Names.ClassProjection(sk.Name, Names.SharedCellName)};");
@@ -5361,7 +5390,7 @@ public sealed class CodeEmitter(
         var indexed = false;
         for (var i = 0; i < raw.Length; i++)
         {
-            if (SlotByBinder(raw[i]) is not { Index: not null } ix) continue;
+            if (SlotByBinder(raw[i]) is not { Kind: SlotKind.Object, Index: not null } ix) continue;
             if (i == 0 && call.HasReceiver && owner is not null) { indexed = true; continue; }
             Forget(ix);
         }
