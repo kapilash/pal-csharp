@@ -193,6 +193,7 @@ with the master of nightly-2026-10-31, with Z3 5.3.0. That build's installed
 | F91 | **Pulse does not infer an existential witness that occurs only inside a `Seq.upd`**: `exists* z. J.full a (Seq.upd rs i z) … ** pure (A.is_null z)` fails with *Cannot check relation with uvars*, while `exists* rs'. J.full a rs' … ** pure (…)`, which matches the whole argument, is found. R4.1's shape (post-state contents existential, their properties in a `pure`) is therefore required, not stylistic, for a jagged parameter. | `test/pulse_facts/JaggedFacts.fst:rent`. Relied on by R35.3. |
 | F92 | **An iterated `**` over slots with a ghost ownership flag per slot** supports moving one row out (`take`), back (`restore`, `write`), and checking at a boundary that no slot is empty (`close`), all by recursion on the slot index with no axiom. A second `take` of one slot, a use of a row after writing it into a slot, and an empty slot at `close` each fail in Pulse at that operation. | `pulse/Pulse.Lib.CSharp.Jagged.fst`, verified; `test/pulse_facts/JaggedFacts.fst`, three positives and three `expect_failure` negatives, each confirmed alone. Relied on by §35. |
 | F93 | **A shared class's image verifies as R34.4–R34.10 state it**, with one correction found by hand-executing them: the lock invariant is stated about the record *without* the lock (`class_C__frozen`), because `L.new_lock` spends the invariant before the record that holds the lock can exist. The handle `exists* p. B.pts_to this #p r ** L.lock_alive …` is duplicable by `B.share`/`L.share` and sendable by instance resolution alone, so two threads can each be given a copy and joined. A guarded field written without the lock, a release that breaks the invariant, and a release without the lock each fail at that operation. | `test/pulse_facts/SharedFacts.fst`: the constructor, `TryBump`, a two-thread client, and three `expect_failure` negatives, each confirmed alone. Relied on by §34. |
+| F94 | **A thread is three ordinary calls of wrappers built from its body's signature** (R34.10): `__thread` preserves the body's precondition, which fixes the ghost values the thread's type mentions without the caller naming any; `__start` `dup`s a shared handle and starts; `__join` joins and drops the extra handle. `CT.create` does not accept a lambda (`fun () -> M a` is an F\* term of type `unit`), so the body is a named `divergent fn` taking `()` last. A C# array is sendable through `Pulse.Lib.CSharp.Array.Base.is_send_pts_to`, Pulse's array instance on its storage; without it `CT.create` fails with *Could not solve typeclass constraint*. Writing an array while a thread owns it fails at the write, on `A.pts_to`. | `test/pulse_facts/ThreadFacts.fst`: an array-owning and a handle-sharing thread body, their wrappers, a client that runs both and reads the array after `Join()`, and the race as an `expect_failure` negative, confirmed alone. Relied on by R34.10. |
 
 F1 and F8 together **retire** the plan's original top risk: no `cont`-flag rotation and no
 auto-generated short-circuit invariants are needed. F2 introduces a new obligation
@@ -10455,12 +10456,16 @@ allocate) are the case.
 
 ## 34. Threads and locks
 
-**Status: implemented for shared classes with scalar guarded fields** (R34.2–R34.9): the
-acceptance test is `test/shared_class` (a class, its constructor, a critical section, and
-clients that pass, call and create shared objects), with its variant, three
-`test/pulse_refusals` cases (`Shared*`) and eight `test/diagnostics` cases. **Not yet:**
-threads (R34.10), the constructor escape rule (PALCS0746, R34.8), and guarded fields of
-array or class type (refused for now). This section preceded the emitter, per §0 rule 1.
+**Status: implemented for shared classes with scalar guarded fields, and for threads**
+(R34.2–R34.10). The acceptance tests are `test/shared_class` (a class, its constructor, a
+critical section, and clients that pass, call and create shared objects) and
+`test/thread_bodies` (threads that own an array or an object, share an object, run an
+instance method, return a value, and are created and joined in a loop), each with its
+variant. There are
+five `test/pulse_refusals` cases (`Shared*`, `Thread*`) and eighteen `test/diagnostics`
+cases. **Not yet:** the constructor escape rule (PALCS0746, R34.8), guarded fields of
+array or class type (refused for now), and threads given a recursive structure, whose
+`is_send` instance has to be proved by recursion (R34.10). This section preceded the emitter, per §0 rule 1.
 The Pulse library it targets exists and verifies: `Pulse.Lib.Conc.Lock` and
 `Pulse.Lib.Conc.Thread`, vendored from `pulse-conc`. `test/pulse_facts/SharedFacts.fst`
 is the hand-executed image of R34.3–R34.10 for a class `Tally` (its constructor, a
@@ -10490,7 +10495,7 @@ interfaces is trusted (*Trusted (§34)*). The rules below are written to keep th
 small: each binds one .NET member to one library operation with the same contract.
 
 Generated modules name the library as `module L = Pulse.Lib.Conc.Lock` and
-`module T = Pulse.Lib.Conc.Thread`, never `Pulse.Lib.SpinLock`. The point of the
+`module CT = Pulse.Lib.Conc.Thread` (`T` is taken by the tactics), never `Pulse.Lib.SpinLock`. The point of the
 interface is that a different implementation, such as the verified C# lock of a later
 milestone, can be substituted under it without changing a single generated proof.
 
@@ -10774,6 +10779,14 @@ that a method that waits on another thread can honestly promise. Loop measures a
 `[Decreases]` are still required: a loop that does not terminate is still a bug, even in
 a method that may wait.
 
+A loop that may itself block (its condition or body holds a `Wait()`, a `Join()` or a
+call of a blocking method, nested loops included) is emitted **without its measure**,
+as a divergent loop. Pulse cannot compose a `divergent` step inside a total loop
+(*Cannot compose computations in this divergent block*), and a measure cannot prove the
+loop terminates anyway once one of its steps may not return. The measure is still
+required in the C#, and still checked for every loop that does not block. Its omission
+weakens nothing the method claims, since the method is `divergent` already.
+
 The ordinary `fn` of a non-blocking method may not call a `divergent fn` (F2). Divergence
 therefore propagates up the call graph, and the analysis finds it rather than leaving the
 emitter to fail on the first call that crosses the line.
@@ -10781,10 +10794,10 @@ emitter to fail on the first call that crosses the line.
 ### R34.10 Threads: `new Thread(() => M(…))`, `Start()`, `Join()`
 
 ```csharp
-var t = new Thread(() => M(a₁, …, aₙ));   let t = T.create ⟦pre⟧ ⟦post⟧ (fun () -> M a₁ … aₙ);
-t.Start();                                 T.start t;
+var t = new Thread(() => M(a₁, …, aₙ));   let var_t = func_M__thread a₁ … aₙ;
+t.Start();                                 func_M__start a₁ … aₙ var_t;
 …
-t.Join();                                  T.join t;
+t.Join();                                  func_M__join a₁ … aₙ var_t;
 ```
 
 `⟦pre⟧` and `⟦post⟧` are `M`'s own `requires` and `ensures` (with `Result` discarded),
@@ -10798,6 +10811,55 @@ started now and finished at `Join()`:
   thread keeps its own handle;
 * a scalar argument is a value.
 
+**Emission: four wrappers in `M`'s module.** Each method used as a thread body gets, after
+its own `fn`, four functions built from its signature (its binders, `⟦pre⟧` and
+`⟦post⟧`), so that a thread costs its caller three *ordinary calls*, and the caller's
+ghost values are found the way every call finds them: by matching the callee's
+`requires` against what the caller holds. No ghost value is named at the call site.
+
+```
+divergent fn func_M__body  b₁ … bₖ ()            requires ⟦pre⟧ ensures ⟦post⟧      -- runs M, drops Result
+fn func_M__thread b₁ … bₖ                         preserves ⟦pre⟧
+                                                  returns t: CT.thread ⟦pre⟧ ⟦post⟧ ensures CT.unstarted t
+fn func_M__start  b₁ … bₖ (t: CT.thread …)        requires CT.unstarted t ** ⟦pre⟧
+                                                  ensures  CT.joinable t ** ⟦handles⟧
+divergent fn func_M__join b₁ … bₖ (t: CT.thread …) requires CT.joinable t ** ⟦handles⟧ ensures ⟦post⟧
+```
+
+`b₁ … bₖ` are `M`'s binders, implicit ghosts included, and `⟦handles⟧` is the part of
+`⟦pre⟧` that is a shared argument's handle (R34.6).
+
+* `__thread` is `CT.create`. It *preserves* `⟦pre⟧`, and that is what fixes the ghost
+  values the thread's type mentions: they are the caller's at `new Thread`. A program that
+  changes an owned argument between `new Thread` and `Start()` therefore fails to verify
+  at `Start()`, which is an incompleteness, not a lie: the thread receives whatever
+  `⟦pre⟧` held when it was created, and C# gives no way to say otherwise.
+* `__start` is `CT.start`, and it `dup`s each handle first: the thread receives one copy
+  and the caller keeps its own (R34.6). Owned arguments go into the thread with `⟦pre⟧`.
+* `__join` is `CT.join`, which returns `⟦post⟧`, the thread's copies of the handles
+  among it. It also takes the caller's copy of each handle and drops it, so the caller is
+  left holding one copy of each, and `⟦post⟧` exactly as a call of `M` would leave it.
+  Both copies are the same handle (R34.6 makes it duplicable), so which one is dropped
+  is not observable.
+* `__body` exists because `CT.create` takes a `divergent` function of `unit`, and Pulse
+  does not accept a lambda in that position (`fun () -> M a` is an F\* term of type
+  `unit`, not a Pulse computation). It is a named `divergent fn` taking `M`'s binders and
+  then `()`; `__thread` passes it partially applied, ghosts explicitly. A non-blocking `M`
+  is a total `fn`, and calling it from the `divergent` body is the ordinary lift.
+* A body that **returns a value** discards it, and its postcondition may speak of it.
+  Then `⟦post⟧` is `exists* var_result. func_M__post b₁ … bₖ var_result`, where
+  `func_M__post` is `M`'s `ensures` as a predicate of the result, with `M`'s ghost
+  binders implicit. `__body` folds it at the value it got, and the caller unfolds it
+  after `__join`, applied to the call's own arguments
+  (`with r. unfold (func_M__post a₁ … aₙ r)`). Both witnesses are then found by
+  unification. Pulse does not find them for an `exists*` written over the bare clause,
+  which may hold an `exists*` of its own (*Cannot check relation with uvars*).
+
+The `is_send` obligations of `CT.create` and `CT.start` are discharged inside the
+wrappers, once per thread body, over `M`'s binders. An array is sendable through the
+instance `Pulse.Lib.CSharp.Array.Base.is_send_pts_to`, which is Pulse's own array
+instance, since a C# array is its storage (F94).
+
 The shape is restricted, and each restriction is a translation refusal:
 
 * **The lambda's body is a single call** of a verified method, whose arguments are
@@ -10808,16 +10870,20 @@ The shape is restricted, and each restriction is a translation refusal:
   lambda captures *variables*, not values, so a later assignment is visible to the
   thread, and is a race. The Pulse closure captures values, so translating such a program
   would verify a different one.
+* **`M` is not virtual, abstract or an interface member** (otherwise PALCS0748). The
+  wrappers call `M` itself, and a call that would dispatch is not sent to one
+  implementation.
 * **`M` declares no `[Throws]`** (otherwise PALCS0748). An exception that escapes a .NET
   thread ends the process, which `Join()` cannot report.
-* **The `Thread` is a local** on which `Start()` and `Join()` are called directly, each at
+* **The `Thread` is a local** on which `Start()` and `Join()` are called directly, by the
+  function that created it (not from a lambda or local function inside it), each at
   most once. Storing it, passing it, and every other `Thread` member are PALCS0749.
   `Start()` twice and `Join()` twice need not be refused. The first consumes `unstarted`
   and the second consumes `joinable`, so either fails in Pulse (`start_twice` in
   `ConcClient.fst`). Never calling `Join()` is allowed: the thread's postcondition is
   dropped.
 
-`T.start` requires `is_send ⟦pre⟧` and `T.create` requires `is_send ⟦post⟧`. These are
+`CT.start` requires `is_send ⟦pre⟧` and `CT.create` requires `is_send ⟦post⟧`. These are
 typeclass constraints, solved where the resources are sendable. That covers scalars,
 arrays and boxes, shared handles (R34.6), and non-recursive object invariants. A recursive
 predicate needs its instance proved by recursion (`Pony.Caps.is_send_list`). Until the

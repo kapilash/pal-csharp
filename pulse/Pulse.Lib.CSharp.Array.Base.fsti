@@ -22,6 +22,11 @@ let is_null (#t: Type0) (a: array t) : bool = Raw.is_null (storage a)
 val pts_to (#t: Type0) ([@@@mkey] a: array t)
   (#[T.exact (`1.0R)] p: perm) (s: Seq.seq t) : slprop
 
+/// An array may be handed to another thread (doc/translation.md R34.10): it is a heap
+/// cell like any other, so it is sendable exactly when Pulse's own array is.
+instance val is_send_pts_to (#t: Type0) (a: array t) (#p: perm) (s: Seq.seq t)
+  : is_send (pts_to a #p s)
+
 [@@pulse_unfold]
 instance has_pts_to_array (t: Type0) : Pulse.Class.PtsTo.has_pts_to (array t) (Seq.seq t) = {
   pts_to = pts_to

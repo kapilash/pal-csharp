@@ -580,6 +580,9 @@ public sealed class WellKnown
     /// <summary>R34.2. <c>System.Threading.SemaphoreSlim</c>.</summary>
     public static bool IsSemaphoreSlim(ITypeSymbol? t) => FullName(t) == "System.Threading.SemaphoreSlim";
 
+    /// <summary>R34.10. <c>System.Threading.Thread</c>.</summary>
+    public static bool IsThread(ITypeSymbol? t) => FullName(t) == "System.Threading.Thread";
+
     /// <summary>
     /// R34.2. The re-entrant locks: <c>Monitor</c> (and so the <c>lock</c> statement),
     /// <c>System.Threading.Lock</c> and <c>Mutex</c>. A holder that re-enters one is let

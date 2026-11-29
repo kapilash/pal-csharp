@@ -594,6 +594,14 @@ public sealed class StmtLowerer(
         foreach (var v in declared.Variables)
         {
             var symbol = model.GetDeclaredSymbol(v) as ILocalSymbol;
+            // R34.10. A thread local is not a value the program computes with: it is lowered
+            // to the operation that creates it, and its type is never mapped.
+            if (symbol is not null && WellKnown.IsThread(symbol.Type))
+            {
+                if (ThreadDeclaration(v, symbol, loc) is { } created) statements.Add(created);
+                else _refusedThreads.Add(symbol);
+                continue;
+            }
             var type = known.MapType(symbol?.Type);
             if (type is null)
             {
@@ -998,7 +1006,10 @@ public sealed class StmtLowerer(
     private bool ThroughReference(ExpressionSyntax e) =>
         model.GetTypeInfo(e).Type is { IsReferenceType: true };
 
-    private bool NeverWritten(ILocalSymbol local, SyntaxNode scope)
+    private bool NeverWritten(ILocalSymbol local, SyntaxNode scope) => !Writes(local, scope).Any();
+
+    /// <summary>The nodes in <paramref name="scope"/> that assign variable <paramref name="variable"/>.</summary>
+    private IEnumerable<SyntaxNode> Writes(ISymbol variable, SyntaxNode scope)
     {
         foreach (var n in scope.DescendantNodes())
         {
@@ -1026,10 +1037,186 @@ public sealed class StmtLowerer(
                     _ => null,
                 };
             if (target is IdentifierNameSyntax id &&
-                SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(id).Symbol, local))
-                return false;
+                SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(id).Symbol, variable))
+                yield return n;
         }
-        return true;
+    }
+
+    // ------------------------------------------------------------------ threads (R34.10)
+
+    /// <summary>R34.10. The thread locals declared so far, each with its body as lowered at `new Thread`.</summary>
+    private readonly Dictionary<ILocalSymbol, IrCall> _threads = new(SymbolEqualityComparer.Default);
+
+    /// <summary>R34.10. The thread locals whose declaration was refused, and reported there.</summary>
+    private readonly HashSet<ILocalSymbol> _refusedThreads = new(SymbolEqualityComparer.Default);
+
+    /// <summary>
+    /// R34.10. <c>var t = new Thread(() => M(a₁, …, aₙ));</c>. Every restriction the rule
+    /// states is checked here, against the whole enclosing body, because each one is about
+    /// what the program does with the thread or its captures *later*.
+    /// </summary>
+    private IrStmt? ThreadDeclaration(VariableDeclaratorSyntax v, ILocalSymbol symbol, IrLoc loc)
+    {
+        var scope = v.Ancestors().FirstOrDefault(n =>
+            n is BaseMethodDeclarationSyntax or AccessorDeclarationSyntax or LocalFunctionStatementSyntax) ?? v.Parent!;
+        var vloc = Locations.From(v);
+
+        if (v.Initializer?.Value is not BaseObjectCreationExpressionSyntax
+            {
+                ArgumentList.Arguments: [{ NameColon: null, RefKindKeyword.RawKind: (int)SyntaxKind.None,
+                    Expression: ParenthesizedLambdaExpressionSyntax
+                    {
+                        ParameterList.Parameters.Count: 0, AsyncKeyword.RawKind: (int)SyntaxKind.None,
+                        ExpressionBody: InvocationExpressionSyntax body,
+                    } lambda }],
+                Initializer: null,
+            })
+        {
+            diagnostics.Error("PALCS0748", vloc,
+                "A thread is created as `new Thread(() => M(…))`: a lambda of no parameters whose body is " +
+                "one call of a verified method. Its contract is the thread's; a block has no place to " +
+                "write one (doc/translation.md R34.10).");
+            return null;
+        }
+
+        if (model.GetSymbolInfo(body).Symbol is not IMethodSymbol callee || callee.DeclaringSyntaxReferences.IsEmpty ||
+            callee.MethodKind is not MethodKind.Ordinary)
+        {
+            diagnostics.Error("PALCS0748", Locations.From(body),
+                "A thread's body calls a method declared in the program, whose contract is the thread's " +
+                "(doc/translation.md R34.10).");
+            return null;
+        }
+        // The wrappers call the method itself (R34.10), so a call that would dispatch is refused
+        // rather than sent to one implementation.
+        if (callee.IsAbstract || callee.IsVirtual || callee.IsOverride || callee.ContainingType.TypeKind is TypeKind.Interface)
+        {
+            diagnostics.Error("PALCS0748", Locations.From(body),
+                $"`{callee.Name}` is virtual: which implementation a thread would run is decided by dispatch. " +
+                "A thread's body is a non-virtual method, whose own contract is the thread's " +
+                "(doc/translation.md R34.10).");
+            return null;
+        }
+        if (callee.GetAttributes().Any(at => SymbolEqualityComparer.Default.Equals(at.AttributeClass, known.ThrowsAttribute)))
+        {
+            diagnostics.Error("PALCS0748", Locations.From(body),
+                $"`{callee.Name}` declares `[Throws]`, and an exception that escapes a thread ends the " +
+                "process: `Join()` cannot report it (doc/translation.md R34.10).");
+            return null;
+        }
+
+        // The receiver and every argument: a local, a parameter, `this`, or a constant.
+        var operands = body.ArgumentList.Arguments.Select(a => (a.Expression, Plain: a.NameColon is null &&
+                                                                  a.RefKindKeyword.IsKind(SyntaxKind.None)))
+            .ToList();
+        if (body.Expression is MemberAccessExpressionSyntax recv && model.GetSymbolInfo(recv.Expression).Symbol is not INamedTypeSymbol)
+            operands.Add((recv.Expression, true));
+        var captured = new List<ISymbol>();
+        foreach (var (operand, plain) in operands)
+        {
+            var bound = model.GetSymbolInfo(operand).Symbol;
+            if (plain && operand is IdentifierNameSyntax && bound is ILocalSymbol or IParameterSymbol)
+                captured.Add(bound!);
+            else if (!(plain && (operand is ThisExpressionSyntax || model.GetConstantValue(operand).HasValue)))
+            {
+                diagnostics.Error("PALCS0748", Locations.From(operand),
+                    $"`{operand}` is passed to a thread's body. Its arguments are locals, parameters, `this` " +
+                    "or constants, so that what the thread receives is a value named before it starts " +
+                    "(doc/translation.md R34.10).");
+                return null;
+            }
+        }
+
+        // PALCS0747. A capture is a variable: a later assignment is seen by the thread, which is
+        // a race, and the Pulse closure (which captures values) would verify another program.
+        // "Later" is in time: inside a loop around the lambda, an assignment anywhere in that
+        // loop to a variable declared outside it comes after the lambda's next iteration.
+        foreach (var c in captured.Distinct<ISymbol>(SymbolEqualityComparer.Default))
+        {
+            var declaredIn = c.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax();
+            // A variable declared in a loop's *body* is a fresh one each iteration; one declared
+            // in a `for` header is a single variable across all of them. (A `foreach` variable is
+            // fresh each iteration and cannot be assigned.)
+            var loops = lambda.Ancestors().TakeWhile(a => a != scope)
+                .Select(a => a switch
+                {
+                    WhileStatementSyntax w => w.Statement,
+                    DoStatementSyntax d => d.Statement,
+                    ForStatementSyntax f => f.Statement,
+                    ForEachStatementSyntax fe => fe.Statement,
+                    _ => null,
+                } is { } loopBody ? (Loop: a, Body: loopBody) : default)
+                .Where(l => l.Loop is not null && (declaredIn is null || !l.Body.Span.Contains(declaredIn.Span)))
+                .Select(l => l.Loop!)
+                .ToList();
+            if (Writes(c, scope).FirstOrDefault(w => w.SpanStart > lambda.Span.End ||
+                                                      loops.Any(l => l.Span.Contains(w.Span))) is { } late)
+            {
+                diagnostics.Error("PALCS0747", Locations.From(late),
+                    $"`{c.Name}` is captured by the thread created at line {vloc.Line} and assigned after it. A " +
+                    "lambda captures the variable, so the thread may see either value: that is a race " +
+                    "(doc/translation.md R34.10).");
+                return null;
+            }
+        }
+
+        // PALCS0749. The thread itself is only started and joined, in statement position, by
+        // the function that created it: a lambda or local function is lowered on its own, and
+        // would not know the thread.
+        static SyntaxNode? Function(SyntaxNode n) => n.Ancestors().FirstOrDefault(a =>
+            a is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax or
+                BaseMethodDeclarationSyntax or AccessorDeclarationSyntax);
+        var owner = Function(v);
+        foreach (var use in scope.DescendantNodes().OfType<IdentifierNameSyntax>())
+        {
+            if (!SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(use).Symbol, symbol)) continue;
+            if (use.Parent is MemberAccessExpressionSyntax { Name.Identifier.ValueText: "Start" or "Join" } m &&
+                m.Expression == use && Function(use) == owner &&
+                m.Parent is InvocationExpressionSyntax { ArgumentList.Arguments.Count: 0, Parent: ExpressionStatementSyntax })
+                continue;
+            diagnostics.Error("PALCS0749", Locations.From(use),
+                $"The thread `{symbol.Name}` is used here other than as `{symbol.Name}.Start();` or " +
+                $"`{symbol.Name}.Join();`. A thread is not stored, passed, or used through any other " +
+                "member (doc/translation.md R34.10).");
+            return null;
+        }
+
+        if (_code.Lower(body) is not IrCall { Kind: CalleeKind.Method } call) return null;
+        _threads[symbol] = call;
+        return new IrThreadOp(loc, ThreadOpKind.Create, v.Identifier.ValueText, call);
+    }
+
+    /// <summary>R34.10. <c>t.Start();</c> or <c>t.Join();</c> on a thread local.</summary>
+    private IrStmt? ThreadStatement(ExpressionStatementSyntax node, IrLoc loc)
+    {
+        if (node.Expression is not InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax m } call ||
+            model.GetSymbolInfo(call).Symbol is not IMethodSymbol op || !WellKnown.IsThread(op.ContainingType))
+            return null;
+        if (op.Name is not ("Start" or "Join") || op.Parameters.Length != 0 ||
+            model.GetSymbolInfo(m.Expression).Symbol is not ILocalSymbol local)
+        {
+            if (m.Expression is BaseObjectCreationExpressionSyntax)
+                diagnostics.Error("PALCS0748", loc,
+                    "A thread is created only as the initializer of a local, `var t = new Thread(() => M(…));`, " +
+                    "and then started and joined through it (doc/translation.md R34.10).");
+            else
+                diagnostics.Error("PALCS0749", loc,
+                    $"`Thread.{op.Name}` is used here in a form with no rule. A thread is used only as the " +
+                    "statements `t.Start();` and `t.Join();` on a thread local (doc/translation.md R34.10).");
+            return new IrBlock(loc, ImmutableArray<IrStmt>.Empty);
+        }
+        if (!_threads.TryGetValue(local, out var body))
+        {
+            // A thread whose declaration was refused has been reported there; any other is one
+            // this lowerer never saw created, and dropping the operation would verify a program
+            // in which the thread does not run.
+            if (!_refusedThreads.Contains(local))
+                diagnostics.Error("PALCS0749", loc,
+                    $"`{local.Name}.{op.Name}()` is not in the function that created `{local.Name}` " +
+                    "(doc/translation.md R34.10).");
+            return new IrBlock(loc, ImmutableArray<IrStmt>.Empty);
+        }
+        return new IrThreadOp(loc, op.Name == "Start" ? ThreadOpKind.Start : ThreadOpKind.Join, local.Name, body);
     }
 
     /// <summary>R34.2. A re-entrant lock is refused, not approximated.</summary>
@@ -1045,6 +1232,7 @@ public sealed class StmtLowerer(
 
     private IrStmt LowerExpressionStatement(ExpressionStatementSyntax node, IrLoc loc)
     {
+        if (ThreadStatement(node, loc) is { } threadOp) return threadOp;
         // R34.7. `l.Wait();` and `l.Release();` on a lock, in statement position.
         if (node.Expression is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax ma, ArgumentList.Arguments.Count: 0 } lockCall &&
             model.GetSymbolInfo(lockCall).Symbol is IMethodSymbol { Name: "Wait" or "Release", Parameters.Length: 0 } lockOp &&

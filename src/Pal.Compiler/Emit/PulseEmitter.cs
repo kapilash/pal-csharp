@@ -312,6 +312,11 @@ public sealed class PulseEmitter(DiagnosticBag diagnostics)
     /// <summary>R34.3. The shared classes of the program being emitted, by name.</summary>
     public static ImmutableHashSet<string> SharedClasses { get; private set; } = [];
 
+    /// <summary>
+    /// R34.10. The methods some thread runs: each gets the four wrappers after its own `fn`.
+    /// </summary>
+    public static ImmutableHashSet<string> ThreadBodies { get; private set; } = [];
+
     /// <summary>R34.3. Whether a reference type is a shared class's.</summary>
     public static bool IsShared(IrType? t) => t is IrClassType k && SharedClasses.Contains(k.Name);
 
@@ -332,15 +337,28 @@ public sealed class PulseEmitter(DiagnosticBag diagnostics)
             foreach (var m in methods)
             {
                 if (blocking.Contains(m.Name)) continue;
-                var stmts = Passes.Check.Statements(m.Body!).ToList();
-                if (stmts.Any(s => s is IrAcquire) ||
-                    stmts.SelectMany(Passes.Check.Expressions).SelectMany(Passes.Check.Subexpressions)
-                        .OfType<IrCall>().Any(c => blocking.Contains(c.Callee)))
-                    changed = blocking.Add(m.Name);
+                if (MayBlock(m.Body!, blocking.Contains)) changed = blocking.Add(m.Name);
             }
         } while (changed);
         return [.. blocking];
     }
+
+    /// <summary>
+    /// R34.9. Whether running <paramref name="stmt"/> may wait on another thread: it holds a
+    /// `Wait()`, a `Join()`, or a call of a method in <paramref name="blocking"/>. A thread's
+    /// body is run by the thread, not by its creator (R34.10), so it does not count.
+    /// </summary>
+    private static bool MayBlock(IrStmt stmt, Func<string, bool> blocking)
+    {
+        var stmts = Passes.Check.Statements(stmt).ToList();
+        return stmts.Any(s => s is IrAcquire or IrThreadOp { Kind: ThreadOpKind.Join }) ||
+               stmts.SelectMany(s => s is IrThreadOp t ? t.Body.Args : Passes.Check.Expressions(s))
+                   .SelectMany(Passes.Check.Subexpressions)
+                   .OfType<IrCall>().Any(c => blocking(c.Callee));
+    }
+
+    /// <summary>R34.9. Whether a statement of a program already analysed may block.</summary>
+    public static bool MayBlock(IrStmt stmt) => MayBlock(stmt, Blocking.Contains);
 
     public ImmutableArray<EmittedModule> Emit(IrProgram program)
     {
@@ -349,6 +367,8 @@ public sealed class PulseEmitter(DiagnosticBag diagnostics)
             .GroupBy(c => c.Name).ToDictionary(g => g.Key, g => g.First());
         SharedClasses = [.. _classes.Values.Where(c => c.IsShared).Select(c => c.Name)];
         Blocking = BlockingMethods(program);
+        ThreadBodies = [.. program.Declarations.OfType<IrMethod>().Where(m => m.Body is not null)
+            .SelectMany(m => Passes.Check.Statements(m.Body!)).OfType<IrThreadOp>().Select(t => t.Body.Callee)];
         // R9.19. Both spec emitters need the base chain, to compose R9.6's forgetting when
         // an observation is read off a model further down the hierarchy than it was
         // declared. There is one hierarchy per program, so it is computed once.
@@ -594,8 +614,14 @@ public sealed class PulseEmitter(DiagnosticBag diagnostics)
                         [new Provenance(Names.LambdaBound(lm.Name), decl.Loc)],
                 ],
                 // R32.12. A wrapping struct's member adds the bridges of its wrapped copies.
+                // R34.10. A thread body adds its wrappers, from the method they wrap.
                 IrMethod wm => [new Provenance(construct, decl.Loc),
-                    .. RevealBridges(wm).Select(b => new Provenance(b.Name, decl.Loc))],
+                    .. RevealBridges(wm).Select(b => new Provenance(b.Name, decl.Loc)),
+                    .. !ThreadBodies.Contains(wm.Name) ? [] :
+                        (wm.ReturnType is IrPrim { Kind: PrimKind.Void }
+                            ? new[] { "body", "thread", "start", "join" }
+                            : new[] { "post", "body", "thread", "start", "join" })
+                        .Select(part => new Provenance(Names.ThreadWrapper(wm.Name, part), decl.Loc))],
                 _ => [new Provenance(construct, decl.Loc)],
             };
 
@@ -2228,11 +2254,96 @@ public sealed class PulseEmitter(DiagnosticBag diagnostics)
 
         sb.AppendLine("}");
         if (method.Lambda is { } lambda) EmitLambdaWrapper(sb, method, lambda, plan);
+        if (ThreadBodies.Contains(method.Name)) EmitThreadWrappers(sb, method, plan);
 
         return new EmittedModule(Names.FunctionModule(method.Name), sb.ToString())
         {
             Origins = origins.ToImmutable(),
         };
+    }
+
+    /// <summary>
+    /// R34.10. The four wrappers that make a thread three ordinary calls: `__body` runs the
+    /// method as the `divergent` function of `()` that `CT.create` takes; `__thread` creates
+    /// the thread, preserving the precondition so that the caller's ghost values are found by
+    /// matching it; `__start` gives the thread the precondition and the caller a copy of each
+    /// shared handle; `__join` returns the postcondition and drops the extra handle.
+    /// </summary>
+    private static void EmitThreadWrappers(StringBuilder sb, IrMethod method, MethodPlan plan)
+    {
+        static string BinderName(string b) =>
+            System.Text.RegularExpressions.Regex.Match(b, @"^[\(\{]\|?\s*#?([^:\s]+)").Groups[1].Value;
+        var fn = Names.Function(method.Name);
+        var binders = string.Join(" ", plan.Binders);
+        // Typeclass binders are solved, not passed; `_` is the unit of a nullary method.
+        var named = plan.Binders.Where(b => !b.StartsWith("{|"))
+            .Select(b => (Name: BinderName(b), Implicit: b.StartsWith("(#"))).ToList();
+        string Arg((string Name, bool Implicit) b) => b.Name == "_" ? "()" : b.Implicit ? "#" + b.Name : b.Name;
+        var all = named.Count == 0 ? "()" : string.Join(" ", named.Select(Arg));
+        var values = named.Where(b => !b.Implicit).ToList();
+        var call = $"{fn} {(values.Count == 0 ? "()" : string.Join(" ", values.Select(Arg)))}";
+        var isVoid = method.ReturnType is IrPrim { Kind: PrimKind.Void };
+        var pre = plan.Requires;
+        // `Result` is discarded. The postcondition of a method that returns one is named as a
+        // predicate of it, `__post`, so that the body folds it at the value it got and the
+        // caller unfolds it after `Join()`; Pulse finds both witnesses by unification, which it
+        // does not for an `exists*` over the bare clause (that may hold an `exists*` of its own).
+        // The predicate keeps the method's ghost binders implicit, so the caller applies it to
+        // the call's own arguments and nothing else.
+        var postPred = Names.ThreadWrapper(method.Name, "post");
+        var predApplied = string.Join(" ", named.Select(Arg).Append(Names.Result));
+        var post = isVoid
+            ? plan.Ensures
+            : $"exists* ({Names.Result}: {Types.Render(method.ReturnType)}). {postPred} {predApplied}";
+        var thread = $"CT.thread ({pre}) ({post})";
+        var handles = plan.Slots.Values.Where(sl => sl.Kind == SlotKind.Shared && sl.Index is not null)
+            .Select(sl => sl.Resource(sl.Index!)).ToList();
+        var withHandles = string.Concat(handles.Select(h => $" ** {h}"));
+
+        sb.AppendLine();
+        sb.AppendLine($"(* R34.10. `new Thread(() => {method.Name}(…))`, `Start()`, `Join()`. *)");
+        sb.AppendLine();
+        if (!isVoid)
+        {
+            sb.AppendLine($"let {postPred} {binders} ({Names.Result}: {Types.Render(method.ReturnType)}) : slprop =");
+            sb.AppendLine($"  {plan.Ensures}");
+            sb.AppendLine();
+        }
+        sb.AppendLine("divergent");
+        sb.AppendLine($"fn {Names.ThreadWrapper(method.Name, "body")} {binders} ()");
+        sb.AppendLine($"  requires {pre}");
+        sb.AppendLine($"  ensures  {post}");
+        sb.AppendLine("{");
+        sb.AppendLine(isVoid ? $"  {call};" : $"  let {Names.Result} = {call};");
+        if (!isVoid) sb.AppendLine($"  fold ({postPred} {predApplied});");
+        sb.AppendLine("  ()");
+        sb.AppendLine("}");
+        sb.AppendLine();
+        sb.AppendLine($"fn {Names.ThreadWrapper(method.Name, "thread")} {binders}");
+        sb.AppendLine($"  requires {pre}");
+        sb.AppendLine($"  returns  t: {thread}");
+        sb.AppendLine($"  ensures  ({pre}) ** CT.unstarted t");
+        sb.AppendLine("{");
+        sb.AppendLine($"  CT.create _ _ ({Names.ThreadWrapper(method.Name, "body")} {all})");
+        sb.AppendLine("}");
+        sb.AppendLine();
+        sb.AppendLine($"fn {Names.ThreadWrapper(method.Name, "start")} {binders} (t: {thread})");
+        sb.AppendLine($"  requires CT.unstarted t ** ({pre})");
+        sb.AppendLine($"  ensures  CT.joinable t{withHandles}");
+        sb.AppendLine("{");
+        foreach (var h in handles) sb.AppendLine($"  dup ({h}) ();");
+        sb.AppendLine("  CT.start t");
+        sb.AppendLine("}");
+        sb.AppendLine();
+        sb.AppendLine("divergent");
+        sb.AppendLine($"fn {Names.ThreadWrapper(method.Name, "join")} {binders} (t: {thread})");
+        sb.AppendLine($"  requires CT.joinable t{withHandles}");
+        sb.AppendLine($"  ensures  {post}");
+        sb.AppendLine("{");
+        sb.AppendLine(handles.Count == 0 ? "  CT.join t" : "  CT.join t;");
+        for (var i = 0; i < handles.Count; i++)
+            sb.AppendLine($"  drop_ ({handles[i]}){(i < handles.Count - 1 ? ";" : "")}");
+        sb.AppendLine("}");
     }
 
     /// <summary>
@@ -2439,6 +2550,8 @@ public sealed class PulseEmitter(DiagnosticBag diagnostics)
                 case IrExprStmt e: CollectExpr(e.Expr); return;
                 case IrArrayOp c: foreach (var a in c.Args) CollectExpr(a); return;
                 case IrGhostStmt g: CollectExpr(g.Prop); return;
+                // R34.10. All three operations call wrappers in the body's module.
+                case IrThreadOp t: CollectExpr(t.Body); return;
                 default: return;
             }
         }

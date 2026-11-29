@@ -745,6 +745,26 @@ public sealed record IrAcquire(IrLoc Loc, IrExpr Lock) : IrStmt(Loc);
 /// <summary>R34.7. <c>l.Release()</c>: close the lock's invariant, and release it.</summary>
 public sealed record IrRelease(IrLoc Loc, IrExpr Lock) : IrStmt(Loc);
 
+/// <summary>R34.10. The three things a C# program does with a <c>Thread</c>.</summary>
+public enum ThreadOpKind
+{
+    /// <summary><c>var t = new Thread(() => M(…));</c></summary>
+    Create,
+    /// <summary><c>t.Start();</c></summary>
+    Start,
+    /// <summary><c>t.Join();</c>, which blocks (R34.9).</summary>
+    Join,
+}
+
+/// <summary>
+/// R34.10. An operation on the thread held in local <c>Thread</c>, whose body is the call
+/// <c>Body</c> of a verified method. Every operation carries the body, because each is
+/// emitted as a call of one of the body's wrappers with the body's arguments, and the
+/// body's arguments are never assigned after <c>new Thread</c> (PALCS0747), so they denote
+/// the same values at all three.
+/// </summary>
+public sealed record IrThreadOp(IrLoc Loc, ThreadOpKind Kind, string Thread, IrCall Body) : IrStmt(Loc);
+
 /// <summary>R22.20, R22.25. A bulk operation of <c>System.Array</c>; its arguments, by kind:</summary>
 /// <list type="bullet">
 /// <item><c>Copy</c>: <c>src, dst, len</c> -- <c>Array.Copy(src, dst, len)</c>.</item>

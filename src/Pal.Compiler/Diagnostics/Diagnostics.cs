@@ -55,6 +55,11 @@ public sealed class DiagnosticBag
             Error("PALCS0750", loc,
                 $"{construct} nests arrays more than one level deep. Only `T[][]` is supported " +
                 "(doc/translation.md §35).");
+        else if (Pal.Compiler.Frontend.WellKnown.IsThread(type))
+            Error("PALCS0749", loc,
+                $"{construct} is a `Thread`. A thread is held only in a local initialised with " +
+                "`new Thread(() => M(…))`, on which `Start()` and `Join()` are called; it is not " +
+                "stored, passed or returned (doc/translation.md R34.10).");
         else
             Unsupported(loc, construct);
     }

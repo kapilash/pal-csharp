@@ -777,6 +777,14 @@ public sealed partial class ExprLowerer(SemanticModel model, WellKnown known, Di
                 "(doc/translation.md R34.2).");
             return new IrLiteral(loc, null);
         }
+        // R34.10. `new Thread(…)` anywhere but a local's initializer (StmtLowerer).
+        if (WellKnown.IsThread(model.GetTypeInfo(node).Type))
+        {
+            diagnostics.Error("PALCS0748", loc,
+                "A thread is created only as the initializer of a local, `var t = new Thread(() => M(…));` " +
+                "(doc/translation.md R34.10).");
+            return new IrLiteral(loc, null);
+        }
         if (WellKnown.IsReentrantLock(model.GetTypeInfo(node).Type))
         {
             diagnostics.Error("PALCS0740", loc,
@@ -2621,6 +2629,15 @@ public sealed partial class ExprLowerer(SemanticModel model, WellKnown known, Di
                     $"`{lockType!.Name}.{lockMember.Name}` is a re-entrant lock's: a holder that re-enters " +
                     "it is let in. Use a `readonly SemaphoreSlim` created with `new SemaphoreSlim(1, 1)` " +
                     "(doc/translation.md R34.2).");
+                return new IrLiteral(loc, null);
+            }
+            // R34.10. A `Thread` member reaches here only if it is not `t.Start();` or
+            // `t.Join();` on a thread local (StmtLowerer).
+            if (WellKnown.IsThread(lockType))
+            {
+                diagnostics.Error("PALCS0749", loc,
+                    $"`Thread.{lockMember.Name}` is used here in a form with no rule. A thread is used only " +
+                    "as the statements `t.Start();` and `t.Join();` (doc/translation.md R34.10).");
                 return new IrLiteral(loc, null);
             }
             if (WellKnown.IsSemaphoreSlim(lockType))

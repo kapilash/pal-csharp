@@ -540,6 +540,10 @@ public static class Check
         IrGhostStmt g => g.Prop is null ? [] : [g.Prop],
         IrThrow t => t.Value is null ? [] : [t.Value],
         IrTry t => [.. t.Catches.Where(c => c.When is not null).Select(c => c.When!)],
+        // R34.10. The body is a call made once, at `new Thread`; `Start()` and `Join()` only
+        // pass its arguments again.
+        IrThreadOp { Kind: ThreadOpKind.Create } t => [t.Body],
+        IrThreadOp t => t.Body.Args,
         _ => [],
     };
 

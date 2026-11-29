@@ -98,6 +98,12 @@ public static class Names
     public static string ClassFrozenOf(string name) => "class_" + name + "__frozen_of";
     public static string ClassLocked(string name) => "class_" + name + "__locked";
     public static string ClassShared(string name) => "class_" + name + "__shared";
+
+    /// <summary>
+    /// R34.10. A wrapper of thread body <paramref name="method"/>: <c>body</c>, <c>thread</c>,
+    /// <c>start</c>, <c>join</c>, or <c>post</c> (the named postcondition of one that returns a value).
+    /// </summary>
+    public static string ThreadWrapper(string method, string part) => Function(method) + "__" + part;
     public static string ClassSharedDup(string name) => "class_" + name + "__dup";
     /// <summary>R34.4. The guarded cell's field: `'` is legal in F* and not in C#, so no field collides.</summary>
     public const string SharedCell = "fld_'cell";

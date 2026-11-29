@@ -2639,6 +2639,30 @@ public sealed class CodeEmitter(
                 Ghost(g, plan);
                 return;
 
+            // R34.10. A thread is three calls of its body's wrappers, with the body's
+            // arguments each time (they are never assigned after `new Thread`, PALCS0747).
+            case IrThreadOp t:
+            {
+                var args = t.Body.TypeArguments.Select(Types.Atom).Concat(t.Body.Args.Select(Expr)).ToList();
+                var applied = args.Count == 0 ? "()" : string.Join(" ", args);
+                var th = Names.Local(t.Thread);
+                Line(t.Kind switch
+                {
+                    ThreadOpKind.Create => $"let {th} = {Names.ThreadWrapper(t.Body.Callee, "thread")} {applied};",
+                    ThreadOpKind.Start => $"{Names.ThreadWrapper(t.Body.Callee, "start")} {applied} {th};",
+                    _ => $"{Names.ThreadWrapper(t.Body.Callee, "join")} {applied} {th};",
+                });
+                // A body that returns a value hands back its postcondition named (`__post`),
+                // at the result it discarded; the caller opens it where it got it.
+                if (t.Kind is ThreadOpKind.Join && t.Body.Type is not (null or IrPrim { Kind: PrimKind.Void }))
+                {
+                    var r = Fresh();
+                    var predArgs = string.Join(" ", args.Append(r));
+                    Line($"with {r}. unfold ({Names.ThreadWrapper(t.Body.Callee, "post")} {predArgs});");
+                }
+                return;
+            }
+
             // R34.7. `l.Wait()`: take the lock, then open its invariant, which is where the
             // guarded fields become reachable.
             case IrAcquire acq when SharedLock(acq.Lock) is { } wl:
@@ -3867,7 +3891,9 @@ public sealed class CodeEmitter(
         Line("invariant " + MethodPlan.Clause(
             resources.ToImmutable(), pure.ToImmutable(), existentials.ToImmutable()));
 
-        if (w.Decreases is not null)
+        // R34.9. A loop that may wait on another thread is divergent, as its method is: a
+        // total loop cannot contain a `divergent` step, so its measure is not emitted.
+        if (w.Decreases is not null && !PulseEmitter.MayBlock(w))
         {
             var measure = spec.Math(w.Decreases, measureScope);
             // The iteration that breaks need not decrease the user's measure — it exits
