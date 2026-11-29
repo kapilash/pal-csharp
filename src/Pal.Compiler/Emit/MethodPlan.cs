@@ -338,6 +338,16 @@ public sealed class MethodPlan
                 // never changes: the same binder stands for the pre- and the post-state.
                 // R36.3. A mailbox endpoint is preserved at a fraction the method does not name:
                 // it posts or receives at whatever share its caller holds.
+                // R36.9. A tag is preserved, at no share anything names.
+                case IrMailboxType { IsTag: true } when p.Mode is ParamMode.Value:
+                {
+                    binders.Add($"({name}: {Types.Render(p.Type)})");
+                    var slot = new Slot(p.Name, p.Type, SlotKind.Endpoint, name);
+                    preResources.Add(slot.Resource(""));
+                    postResources.Add(slot.Resource(""));
+                    slots[p.Name] = slot;
+                    break;
+                }
                 case IrMailboxType endpoint when p.Mode is ParamMode.Value:
                 {
                     var perm = (endpoint.IsWriter ? "q_" : "p_") + p.Name;

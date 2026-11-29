@@ -200,6 +200,7 @@ with the master of nightly-2026-10-31, with Z3 5.3.0. That build's installed
 | F98 | **A conditional resource is reduced inside the branch on its condition, but a received array must be renamed before use.** After `let res = MB.receive …`, the context holds `if snd res then inv (fst res) else emp`. In `if (snd res) { … }`, the conditional is reduced to `inv (fst res)` with no rewrite, and the `else` arm has nothing to give back. pal-go relies on the same reduction after `recv_ok`. After `let var_b = fst res`, the array is still owned as `A.pts_to (fst res) _`, and `A.pts_to var_b _` is not found (Error 228). `rewrite (inv (fst res)) as (inv var_b)` before the `unfold` fixes it. | `test/pulse_facts/MailboxFacts.fst:func_W_Sum`, `func_W_Drain`, `use_after_post` (fails at the write), verified. The same pipeline over `test/shared_pool`'s pool was verified by hand. |
 | F99 | **Folding a predicate over a duplicable handle copies the handle, and a shared handle left at a block's end is dropped without being asked.** With `class_C__shared x r` in the context, `fold (exists* r. class_C__shared x r)` succeeds and the context still holds `class_C__shared x r`: the prover uses the `duplicable` instance instead of consuming the resource. So a `post_without_lend` negative (post the handle, then call a method) cannot fail, and `w.Post(x)` needs no `dup` of its own. Separately, a function or a loop body that ends holding `class_C__shared x r` verifies with no `drop_`, while one ending with `exists* p. B.pts_to b #p v` fails (Error 228). The emitter does not rely on the second: R36.5 drops a tail block's locals explicitly. | `test/pulse_facts/MailboxValFacts.fst:func_W_Run`, `post_keeps_handle`, verified. The drop was probed in scratch files (`drop_shared` verified, `drop_box_frac` failed). |
 | F100 | **An owned object's whole invariant is a sendable message, found by `solve`.** For R3.9's `class_C__inv x #p m` (one `B.pts_to` and a `pure`), `is_send (exists* m. class_C__inv x #1.0R m)` is proved by `FStar.Tactics.Typeclasses.solve`, through the definition. After `fold; MB.post`, a call on the object fails at the call (`Cannot prove: class_C__inv var_c _`), and folding the message from a half (`class_C__inv x #0.5R m`) fails at the fold. A receiver that opens the message can call a method requiring `class_C__inv var_c #p pre`, and knows the model's refinement. | `test/pulse_facts/MailboxIsoFacts.fst:func_W_Read`, `func_W_Send`, negatives `use_after_post`, `post_shared_half`, verified; `test/mailbox_actors:Packers`. |
+| F101 | **A tag is a shared handle: copied into threads, never counted, and told of completion.** With `tag g inv = exists* p. chan_live g #p inv ** pure (capacity g > 0)`, `dup` by a `duplicable` instance (`C.share`) copies a tag into two threads at `__start` with R34.10's wrappers unchanged. The creator `complete`s while both still run, and joins them afterwards. `post_tag` over `C.send_ok` returns a bool with `if ok then emp else inv x`, and `MB.unsent` drops the conditional. Completing with a tag fails (`Cannot prove: MB.writer var_tag _`), and writing an array after a tag posted it fails (`Cannot prove: A.pts_to var_b _`). | `test/pulse_facts/MailboxTagFacts.fst:func_W_Run`, `func_W_Offer`, negatives `complete_by_tag`, `use_after_tag_post`, verified. pulse-conc `test/ChanClient.fst:send_ok_after_close`, `send_ok_ignored` (fails), verified. |
 
 F1 and F8 together **retire** the plan's original top risk: no `cont`-flag rotation and no
 auto-generated short-circuit invariants are needed. F2 introduces a new obligation
@@ -11210,7 +11211,7 @@ holds (`var b = a[i]; a[i][0] = 1;`) fails for the same reason: the slot is a ho
 
 ## 36. Mailboxes
 
-**Status: implemented** (R36.1–R36.7). The acceptance test is `test/mailbox_actors`: an actor
+**Status: implemented** (R36.1–R36.7, R36.9). The acceptance test is `test/mailbox_actors`: an actor
 fed by a thread and its creator, a pipeline that hands buffers rented from a shared pool
 to a worker, a variant with two producers and a receive loop left by `break`, a shared
 object posted to an actor while its sender keeps using it, and owned objects handed over to
@@ -11445,10 +11446,62 @@ a loop containing one has no measure. Deadlock is not ruled out:
 
 ### R36.8 Not yet
 
-* **Free `tag` references** (shutdown model (c)): a duplicable writer whose `Post` returns
-  `false` once completed. It needs a `send` that does not require `chan_open`. Endpoints
-  in fields and in messages, which request/reply needs, wait on it.
+* Tags in fields, in messages and as results (request/reply: a message carrying the tag
+  to answer on). A tag is duplicable and sendable, so each is a resource rule away.
 * Message predicates stated by the user, so that a receiver knows something of the
   message's model or contents. Messages of generic, unsealed, region or `[Plain]` classes,
   of structs, and of jagged arrays.
 * Capacity 0 (rendezvous), and receiving from several mailboxes at once.
+
+### R36.9 Tags: posting without the right to complete
+
+Shutdown model (c). A **tag**, `MailboxTag<T>`, is a third endpoint: it posts, and it holds
+nothing of the right to complete. It is made from a writer and is then free:
+
+```csharp
+var tag = outbox.Tag();                 // R36.2's form: a local declared by it
+bool ok = tag.Post(x);                  // false once the mailbox is complete
+if (tag.Post(x)) { … }
+tag.Post(x);                            // the result may be ignored
+```
+
+```fstar
+let tag (g: mailbox t) (inv: t -> slprop) : slprop =
+  exists* (p: perm). C.chan_live g #p inv ** pure (C.capacity g > 0)
+```
+
+A tag is some share of the channel's handle, the same in every copy, like R34.6's handle
+of a shared object. It is **duplicable** (`MB.tag_dup`, by `C.share`) and `is_send`.
+Copying it is `dup`, determined by the construct. A tag parameter is
+`preserves MB.tag var_t inv` and has no ghost binder. A tag given to a thread is copied at
+`__start` and dropped at `__join`, exactly as R34.10 copies a shared object's handle. It is
+never split or gathered, because no share of it is ever counted: `complete` needs the
+writer's `chan_open`, and a tag holds none of it.
+
+`Post` is `MB.post_tag`, over pulse-conc's `C.send_ok`. That sends with `chan_live` alone on
+a buffered channel. It blocks while the channel is full and open, and returns `false`,
+handing `inv x` back, once it is closed. The C# message local is consumed either way: what
+is handed back is dropped at once (`MB.unsent`), because C# names it by the same local and
+cannot tell which case it is in. A sender that wants it back after a `false` posts a copy.
+
+```fstar
+(* bool ok = tag.Post(x); *)
+fold (⟦inv_T⟧ x); let t0 = MB.post_tag var_tag x; MB.unsent t0 x; let mut var_ok = t0;
+```
+
+`outbox.Tag()` is `let var_tag = MB.tag_of var_outbox`. `tag_of` returns the mailbox itself
+and a tag of it, so the tag is found at the local's name. For this, the writer's share of
+the handle is existential: `writer w #q inv = exists* p. chan_live w #p inv **
+chan_open w #q ** pure (capacity w > 0)`. Emission is unchanged by it, because the emitter
+names only the writer's `q`, and every earlier test emits byte-for-byte as before.
+
+**What changes for completion.** The creator may `Complete()` while threads holding tags are
+still running. Their later posts return `false`. So a producer given a tag need not be
+joined before `Complete()`, and a long-lived actor's clients need not be counted. The writer
+itself stays scoped (R36.6): passing the writer is still a split. Model (a) remains for code
+that must know every post was accepted.
+
+The forms are the three above: a local's initializer, an `if` condition and an expression
+statement. A tag's `Post` anywhere else, and `Tag()` anywhere but a local's initializer, is
+**PALCS0764**. A tag in a field, a result, an array or a message is PALCS0763, as any
+endpoint is (R36.8). The probe is `test/pulse_facts/MailboxTagFacts.fst` (F101).

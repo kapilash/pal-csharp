@@ -2599,6 +2599,34 @@ public sealed partial class ExprLowerer(SemanticModel model, WellKnown known, Di
             [ToDeclared(Lower(first), pair.Args[0]), ToDeclared(Lower(second), pair.Args[1])])
             { MachineArgs = true, Type = pair };
 
+    /// <summary>
+    /// R36.9. <c>tag.Post(x)</c> as a local's initializer, an <c>if</c> condition or a
+    /// statement, and <c>writer.Tag()</c> as a local's initializer, each on an endpoint named
+    /// by a local or a parameter. Anything else is PALCS0764.
+    /// </summary>
+    private IrExpr TagOperation(InvocationExpressionSyntax node, IMethodSymbol member, IrLoc loc)
+    {
+        var initializer = node.Parent is EqualsValueClauseSyntax
+        {
+            Parent: VariableDeclaratorSyntax { Parent.Parent: LocalDeclarationStatementSyntax },
+        };
+        var place = member.Name == "Tag"
+            ? initializer
+            : initializer || node.Parent is ExpressionStatementSyntax ||
+              node.Parent is IfStatementSyntax ifs && ifs.Condition == node;
+        if (!place ||
+            node.Expression is not MemberAccessExpressionSyntax { Expression: IdentifierNameSyntax receiver } ||
+            model.GetSymbolInfo(receiver).Symbol is not (ILocalSymbol or IParameterSymbol))
+        {
+            StmtLowerer.TagElsewhere(diagnostics, loc);
+            return new IrLiteral(loc, null);
+        }
+        var endpoint = Lower(receiver);
+        if (member.Name == "Tag")
+            return new IrTagOf(loc, endpoint) { Type = known.MapType(member.ReturnType) };
+        return new IrTagPost(loc, endpoint, Lower(node.ArgumentList.Arguments[0].Expression)) { Type = IrPrim.Bool };
+    }
+
     public bool ArgumentsInOrder(ArgumentListSyntax list)
     {
         for (var i = 0; i < list.Arguments.Count; i++)
@@ -2647,6 +2675,10 @@ public sealed partial class ExprLowerer(SemanticModel model, WellKnown known, Di
                     "only as the statements `l.Wait();` and `l.Release();` (doc/translation.md R34.2, R34.7).");
                 return new IrLiteral(loc, null);
             }
+            // R36.9. A tag's `Post`, and a writer's `Tag()`, are expressions in fixed positions.
+            if (WellKnown.IsMailboxTag(lockType) && lockMember.Name == "Post" ||
+                WellKnown.IsMailboxWriter(lockType) && lockMember.Name == "Tag")
+                return TagOperation(node, lockMember, loc);
             // R36.2. A mailbox member reaches here only if it is not one of its statement forms
             // (StmtLowerer): each construct has exactly one.
             if (WellKnown.IsMailbox(lockType) || WellKnown.IsEndpoint(lockType))

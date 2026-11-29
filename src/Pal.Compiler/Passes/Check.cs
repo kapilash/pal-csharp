@@ -581,6 +581,8 @@ public static class Check
             IrListOp l => l.Args,
             IrSpecOp o => o.Args,
             IrReceive rc => [rc.Reader],
+            IrTagPost tp => [tp.Tag, tp.Message],
+            IrTagOf tf => [tf.Writer],
             _ => [],
         };
         foreach (var kid in kids)

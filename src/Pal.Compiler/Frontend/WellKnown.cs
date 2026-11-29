@@ -612,8 +612,11 @@ public sealed class WellKnown
         !type.GetMembers().OfType<IFieldSymbol>().Any(f => !f.IsStatic &&
             SymbolEqualityComparer.Default.Equals(f.Type.OriginalDefinition, type.OriginalDefinition));
 
-    /// <summary>R36.2. Either endpoint of a mailbox.</summary>
-    public static bool IsEndpoint(ITypeSymbol? t) => IsMailboxWriter(t) || IsMailboxReader(t);
+    /// <summary>R36.9. <c>PalLang.MailboxTag&lt;T&gt;</c>.</summary>
+    public static bool IsMailboxTag(ITypeSymbol? t) => FullName(t) == "PalLang.MailboxTag<T>";
+
+    /// <summary>R36.2. Any endpoint of a mailbox.</summary>
+    public static bool IsEndpoint(ITypeSymbol? t) => IsMailboxWriter(t) || IsMailboxReader(t) || IsMailboxTag(t);
 
     /// <summary>
     /// R34.2. The re-entrant locks: <c>Monitor</c> (and so the <c>lock</c> statement),
@@ -680,7 +683,7 @@ public sealed class WellKnown
             // otherwise no type, and PALCS0762 where it is written.
             case INamedTypeSymbol endpoint when IsEndpoint(endpoint):
                 return MapType(endpoint.TypeArguments[0]) is { } message && SendableMessage(endpoint.TypeArguments[0], message)
-                    ? new IrMailboxType(message, IsMailboxWriter(endpoint))
+                    ? new IrMailboxType(message, IsMailboxWriter(endpoint)) { IsTag = IsMailboxTag(endpoint) }
                     : null;
             // R35. One level of nesting: `T[][]` is a jagged array; `T[][][]` and deeper have
             // no rule (PALCS0750, reported where the type is written).

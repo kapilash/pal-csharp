@@ -1,10 +1,12 @@
 module Pulse.Lib.CSharp.Mailbox
 #lang-pulse
 
-/// The C# view of a mailbox (doc/translation.md §36): `MailboxWriter<T>` and
-/// `MailboxReader<T>` are two endpoints of one `Pulse.Lib.Conc.Chan`. The writer holds the
+/// The C# view of a mailbox (doc/translation.md §36): `MailboxWriter<T>`, `MailboxReader<T>`
+/// and `MailboxTag<T>` are endpoints of one `Pulse.Lib.Conc.Chan`. The writer holds the
 /// right to post (`chan_open`), the reader only the handle (`chan_live`), so a receiver
-/// never holds part of what `complete` has to collect. Nothing here is assumed.
+/// never holds part of what `complete` has to collect. A tag is some share of the handle
+/// and nothing else: it posts with `send_ok`, which is told when the mailbox is complete, so
+/// it is freely copied and never collected (R36.9). Nothing here is assumed.
 
 open Pulse
 module C = Pulse.Lib.Conc.Chan
@@ -15,9 +17,14 @@ module T = FStar.Tactics
 
 let mailbox (t: Type0) = C.chan t
 
-/// The right to post, at `q`: a share of the handle, and `q` of the right to send.
+/// The right to post, at `q`: some share of the handle, and `q` of the right to send. The
+/// handle's share is unnamed so that a writer can give part of it to a tag (`tag_of`).
 let writer (#t: Type0) ([@@@mkey] w: mailbox t) (#[T.exact (`1.0R)] q: perm) (inv: t -> slprop) : slprop =
-  C.chan_live w #(q /. 2.0R) inv ** C.chan_open w #q
+  exists* (p: perm). C.chan_live w #p inv ** C.chan_open w #q ** pure (C.capacity w > 0)
+
+/// R36.9. A tag: some share of the handle, of a buffered mailbox. Duplicable, never collected.
+let tag (#t: Type0) ([@@@mkey] g: mailbox t) (inv: t -> slprop) : slprop =
+  exists* (p: perm). C.chan_live g #p inv ** pure (C.capacity g > 0)
 
 /// The right to receive, at `p`.
 let reader (#t: Type0) ([@@@mkey] r: mailbox t) (#[T.exact (`1.0R)] p: perm) (inv: t -> slprop) : slprop =
@@ -64,7 +71,8 @@ fn complete (#t: Type0) (#inv: t -> slprop) (w: mailbox t)
 {
   unfold (writer w #1.0R inv);
   C.close w;
-  drop_ (C.chan_live w #(1.0R /. 2.0R) inv);
+  with p. assert (C.chan_live w #p inv);
+  drop_ (C.chan_live w #p inv);
 }
 
 ghost fn share_writer (#t: Type0) (#inv: t -> slprop) (#q: perm) (w: mailbox t)
@@ -74,7 +82,6 @@ ghost fn share_writer (#t: Type0) (#inv: t -> slprop) (#q: perm) (w: mailbox t)
   unfold (writer w #q inv);
   C.share w;
   C.share_open w;
-  rewrite (C.chan_live w #((q /. 2.0R) /. 2.0R) inv) as (C.chan_live w #((q /. 2.0R) /. 2.0R) inv);
   fold (writer w #(q /. 2.0R) inv);
   fold (writer w #(q /. 2.0R) inv);
 }
@@ -88,7 +95,6 @@ ghost fn gather_writer (#t: Type0) (#inv: t -> slprop) (#q1 #q2: perm) (w: mailb
   unfold (writer w #q2 inv);
   C.gather w;
   C.gather_open w;
-  rewrite (C.chan_live w #(q1 /. 2.0R +. q2 /. 2.0R) inv) as (C.chan_live w #((q1 +. q2) /. 2.0R) inv);
   fold (writer w #(q1 +. q2) inv);
 }
 
@@ -126,6 +132,65 @@ ghost fn drop_writer (#t: Type0) (#inv: t -> slprop) (#q: perm) (w: mailbox t)
   requires writer w #q inv
 {
   drop_ (writer w #q inv)
+}
+
+(* ---- R36.9. Tags ---- *)
+
+/// `var tag = writer.Tag();`: the tag is the same mailbox, holding part of the writer's handle.
+fn tag_of (#t: Type0) (#inv: t -> slprop) (#q: perm) (w: mailbox t)
+  preserves writer w #q inv
+  returns   g: mailbox t
+  ensures   tag g inv ** pure (g == w)
+{
+  unfold (writer w #q inv);
+  C.share w;
+  fold (writer w #q inv);
+  fold (tag w inv);
+  w
+}
+
+ghost
+fn tag_dup (#t: Type0) (g: mailbox t) (inv: t -> slprop) ()
+  : duplicable_f (tag g inv) =
+{
+  unfold (tag g inv);
+  C.share g;
+  fold (tag g inv);
+  fold (tag g inv);
+}
+
+instance duplicable_tag (#t: Type0) (g: mailbox t) (inv: t -> slprop) : duplicable (tag g inv) =
+  { dup_f = tag_dup g inv }
+
+instance is_send_tag (#t: Type0) (g: mailbox t) (inv: t -> slprop) {| (x: t -> is_send (inv x)) |}
+  : is_send (tag g inv) = FStar.Tactics.Typeclasses.solve
+
+/// `tag.Post(x)`: true when posted; false once the mailbox is complete, and then the message
+/// is the poster's again.
+divergent
+fn post_tag (#t: Type0) (#inv: t -> slprop) (g: mailbox t) (x: t)
+  preserves tag g inv
+  requires  inv x
+  returns   ok: bool
+  ensures   (if ok then emp else inv x)
+{
+  unfold (tag g inv);
+  let ok = C.send_ok g x;
+  fold (tag g inv);
+  ok
+}
+
+/// A message `post_tag` handed back is dropped: C# has no way to name it again (R36.9).
+ghost fn unsent (#t: Type0) (#inv: t -> slprop) (ok: bool) (x: t)
+  requires (if ok then emp else inv x)
+{
+  drop_ (if ok then emp else inv x)
+}
+
+ghost fn drop_tag (#t: Type0) (#inv: t -> slprop) (g: mailbox t)
+  requires tag g inv
+{
+  drop_ (tag g inv)
 }
 
 instance is_send_writer (#t: Type0) (w: mailbox t) (#q: perm) (inv: t -> slprop) {| (x: t -> is_send (inv x)) |}

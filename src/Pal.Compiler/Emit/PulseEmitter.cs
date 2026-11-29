@@ -184,6 +184,9 @@ public sealed record Slot(string Name, IrType Type, SlotKind Kind, string Binder
         SlotKind.Cell => $"R.pts_to {Binder} {value}",
         SlotKind.RefParam => $"R.pts_to {Binder} {Perm}{value}",
         // R36.3. A mailbox endpoint, at the fraction its `Index` names (or the one held).
+        // R36.9. A tag holds some share, unnamed: nothing counts it.
+        SlotKind.Endpoint when Type is IrMailboxType { IsTag: true } mt =>
+            $"MB.tag {Binder} {Types.MessageInv(mt.Message)}",
         SlotKind.Endpoint when Type is IrMailboxType { IsWriter: true } mw =>
             $"MB.writer {Binder} #{Index ?? "_"} {Types.MessageInv(mw.Message)}",
         SlotKind.Endpoint when Type is IrMailboxType mr =>
@@ -366,7 +369,7 @@ public sealed class PulseEmitter(DiagnosticBag diagnostics)
         return stmts.Any(s => s is IrAcquire or IrThreadOp { Kind: ThreadOpKind.Join } or IrPost or IrComplete) ||
                stmts.SelectMany(s => s is IrThreadOp t ? t.Body.Args : Passes.Check.Expressions(s))
                    .SelectMany(Passes.Check.Subexpressions)
-                   .Any(e => e is IrReceive || e is IrCall c && blocking(c.Callee));
+                   .Any(e => e is IrReceive or IrTagPost || e is IrCall c && blocking(c.Callee));
     }
 
     /// <summary>
@@ -2379,8 +2382,10 @@ public sealed class PulseEmitter(DiagnosticBag diagnostics)
             ? plan.Ensures
             : $"exists* ({Names.Result}: {Types.Render(method.ReturnType)}). {postPred} {predApplied}";
         var thread = $"CT.thread ({pre}) ({post})";
-        var handles = plan.Slots.Values.Where(sl => sl.Kind == SlotKind.Shared && sl.Index is not null)
-            .Select(sl => sl.Resource(sl.Index!)).ToList();
+        // R36.9. A tag is copied into the thread as a shared object's handle is.
+        var handles = plan.Slots.Values.Where(sl => sl.Kind == SlotKind.Shared && sl.Index is not null ||
+                                                    sl.Kind == SlotKind.Endpoint && sl.Type is IrMailboxType { IsTag: true })
+            .Select(sl => sl.Resource(sl.Index ?? "")).ToList();
         var withHandles = string.Concat(handles.Select(h => $" ** {h}"));
 
         sb.AppendLine();

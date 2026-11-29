@@ -82,6 +82,7 @@ a third of it.
 | `MailboxCompleteWhileLent` | A mailbox is completed only once every thread given its writer has been joined (R36.6). |
 | `MailboxUseAfterPost` | An array message belongs to its receiver once posted (R36.4). |
 | `MailboxObjectAfterPost` | An owned object message belongs to its receiver once posted (R36.4). |
+| `MailboxTagUseAfterPost` | A message posted through a tag is gone, whether or not it was taken (R36.9). |
 | `ThreadRace` | An array a thread owns is not used between `Start()` and `Join()` (R34.10). |
 | `ThreadNotJoined` | What a thread was given is not handed back by a method that never joins it (R34.10). |
 

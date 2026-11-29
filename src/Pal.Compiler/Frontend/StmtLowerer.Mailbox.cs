@@ -45,6 +45,9 @@ public sealed partial class StmtLowerer
 
         if (WellKnown.IsMailbox(member.ContainingType)) return CreateElsewhere(loc);
         if (member.Name == "Receive") return ReceiveElsewhere(loc);
+        // R36.9. `tag.Post(x);`: the post, its result unused. ExprLowerer checks the form.
+        if (WellKnown.IsMailboxTag(member.ContainingType)) return new IrExprStmt(loc, _code.Lower(call));
+        if (member.Name == "Tag") { TagElsewhere(diagnostics, loc); return Nothing(loc); }
         if (call.Expression is not MemberAccessExpressionSyntax { Expression: var receiver } || !IsEndpointName(receiver))
             return EndpointNotLocal(loc);
 
@@ -145,6 +148,14 @@ public sealed partial class StmtLowerer
             "its local or parameter name (doc/translation.md R36.2).");
         return Nothing(loc);
     }
+
+    /// <summary>R36.9. PALCS0764: a tag operation outside its forms.</summary>
+    internal static void TagElsewhere(Pal.Compiler.Diagnostics.DiagnosticBag diagnostics, IrLoc loc) =>
+        diagnostics.Error("PALCS0764", loc,
+            "A mailbox tag is made only as `var tag = writer.Tag();`, and `tag.Post(message)` is used only " +
+            "as a local's initializer, an `if` condition or a statement, on a tag named by a local or a " +
+            "parameter. A post may block and its result is the one thing that says whether the message " +
+            "was taken, so it stands where the translation can see both (doc/translation.md R36.9).");
 
     private static IrStmt Nothing(IrLoc loc) => new IrBlock(loc, ImmutableArray<IrStmt>.Empty);
 }

@@ -25,7 +25,7 @@ all: $(CACHE_DIR)/PulseFacts.fst.checked $(CACHE_DIR)/StructFacts.fst.checked \
      $(CACHE_DIR)/JaggedFacts.fst.checked $(CACHE_DIR)/SharedFacts.fst.checked \
      $(CACHE_DIR)/ThreadFacts.fst.checked \
      $(CACHE_DIR)/MailboxFacts.fst.checked $(CACHE_DIR)/MailboxValFacts.fst.checked \
-     $(CACHE_DIR)/MailboxIsoFacts.fst.checked
+     $(CACHE_DIR)/MailboxIsoFacts.fst.checked $(CACHE_DIR)/MailboxTagFacts.fst.checked
 
 $(CACHE_DIR)/PulseFacts.fst.checked: PulseFacts.fst
 	@mkdir -p $(CACHE_DIR)
@@ -129,3 +129,7 @@ $(CACHE_DIR)/MailboxValFacts.fst.checked: MailboxValFacts.fst $(CACHE_DIR)/Share
 $(CACHE_DIR)/MailboxIsoFacts.fst.checked: MailboxIsoFacts.fst
 	@mkdir -p $(CACHE_DIR)
 	$(FSTAR_EXE) $(FSTAR_OPTIONS) $(LIB_OPTIONS) MailboxIsoFacts.fst
+
+$(CACHE_DIR)/MailboxTagFacts.fst.checked: MailboxTagFacts.fst $(CACHE_DIR)/MailboxFacts.fst.checked
+	@mkdir -p $(CACHE_DIR)
+	$(FSTAR_EXE) $(FSTAR_OPTIONS) $(LIB_OPTIONS) MailboxTagFacts.fst

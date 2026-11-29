@@ -1228,6 +1228,65 @@ fn try_send (#a:Type0) (#inv:a -> slprop) (#p #q:perm) (c:chan a) (x:a)
   sent
 }
 
+(* Send on a buffered channel without the right to send: the channel's own `closed`
+   flag, read under its lock, says whether the send may happen. A closed channel takes
+   nothing and hands `inv x` back; a full one is retried, as `send` retries. *)
+divergent
+fn rec send_ok (#a:Type0) (#inv:a -> slprop) (#p:perm) (c:chan a) (x:a)
+  preserves chan_live c #p inv
+  requires  inv x ** pure (capacity c > 0)
+  returns   sent:bool
+  ensures   (if sent then emp else inv x)
+{
+  unfold (chan_live c #p inv);
+  unfold (chan_live_gen c #p inv emp);
+  with core0. assert (B.pts_to c.core #p core0 ** SLK.lock_alive core0.lk #p (chan_inv inv emp c.cap core0.hd core0.qlen core0.rdv core0.closed c.tok));
+  let core = B.(!c.core);
+  rewrite (SLK.lock_alive core0.lk #p (chan_inv inv emp c.cap core0.hd core0.qlen core0.rdv core0.closed c.tok))
+       as (SLK.lock_alive core.lk #p (chan_inv inv emp c.cap core.hd core.qlen core.rdv core.closed c.tok));
+  SLK.acquire core.lk;
+  unfold (chan_inv inv emp c.cap core.hd core.qlen core.rdv core.closed c.tok);
+  with l hd r cl. assert (
+    B.pts_to core.hd #1.0R hd **
+    queue_inv inv l hd **
+    B.pts_to core.qlen #1.0R (List.Tot.length l) **
+    pure (List.Tot.length l <= c.cap) **
+    B.pts_to core.rdv #1.0R r **
+    rdv_inv inv emp c.tok r **
+    B.pts_to core.closed #1.0R cl **
+    GPR.pts_to #chan_state #cs_pcm c.tok (Some cl, None));
+  let closed = B.(!core.closed);
+  if (closed) {
+    fold (chan_inv inv emp c.cap core.hd core.qlen core.rdv core.closed c.tok);
+    SLK.release core.lk;
+    fold (chan_live_gen c #p inv emp);
+    fold (chan_live c #p inv);
+    false
+  } else {
+    let n = B.(!core.qlen);
+    if (n < c.cap) {
+      let cur = B.(!core.hd);
+      rewrite (queue_inv inv l hd) as (queue_inv inv l cur);
+      let hd' = push_back #a #inv #l cur x;
+      B.(core.hd := hd');
+      B.(core.qlen := n + 1);
+      rewrite (B.pts_to core.qlen #1.0R (n + 1))
+           as (B.pts_to core.qlen #1.0R (List.Tot.length (snoc_elem l x)));
+      fold (chan_inv inv emp c.cap core.hd core.qlen core.rdv core.closed c.tok);
+      SLK.release core.lk;
+      fold (chan_live_gen c #p inv emp);
+      fold (chan_live c #p inv);
+      true
+    } else {
+      fold (chan_inv inv emp c.cap core.hd core.qlen core.rdv core.closed c.tok);
+      SLK.release core.lk;
+      fold (chan_live_gen c #p inv emp);
+      fold (chan_live c #p inv);
+      send_ok #a #inv #p c x
+    }
+  }
+}
+
 divergent
 fn try_recv (#a:Type0) (#inv:a -> slprop) (#p:perm) (c:chan a)
   preserves chan_live c #p inv

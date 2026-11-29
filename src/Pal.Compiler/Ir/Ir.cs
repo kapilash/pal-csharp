@@ -95,13 +95,18 @@ public sealed record IrLockType : IrType
 }
 
 /// <summary>
-/// R36.3. An endpoint of a mailbox: <c>MailboxWriter&lt;T&gt;</c> (<see cref="IsWriter"/>) or
-/// <c>MailboxReader&lt;T&gt;</c>. Both are <c>Pulse.Lib.CSharp.Mailbox.mailbox ⟦T⟧</c>; which
-/// resource a slot of this type owns is the endpoint's.
+/// R36.3. An endpoint of a mailbox: <c>MailboxWriter&lt;T&gt;</c> (<see cref="IsWriter"/>),
+/// <c>MailboxReader&lt;T&gt;</c> or <c>MailboxTag&lt;T&gt;</c> (<see cref="IsTag"/>, R36.9). All are
+/// <c>Pulse.Lib.CSharp.Mailbox.mailbox ⟦T⟧</c>; which resource a slot of this type owns is
+/// the endpoint's.
 /// </summary>
 public sealed record IrMailboxType(IrType Message, bool IsWriter) : IrType
 {
-    protected override string Describe() => (IsWriter ? "MailboxWriter<" : "MailboxReader<") + Message + ">";
+    /// <summary>R36.9. A tag: posts, holds no share that anything counts, and is copied freely.</summary>
+    public bool IsTag { get; init; }
+
+    protected override string Describe() =>
+        (IsTag ? "MailboxTag<" : IsWriter ? "MailboxWriter<" : "MailboxReader<") + Message + ">";
 
     /// <summary>
     /// R36.4. Whether a message of this type has a predicate: a value carries nothing, an
@@ -297,6 +302,15 @@ public sealed record IrReceive(IrLoc Loc, IrExpr Reader, IrType Message) : IrExp
 
 /// <summary>R36.5. The message the enclosing <see cref="IrReceive"/> received.</summary>
 public sealed record IrReceived(IrLoc Loc, IrType Message) : IrExpr(Loc);
+
+/// <summary>
+/// R36.9. <c>tag.Post(message)</c>: whether it was posted. It stands only as a local's
+/// initializer, an <c>if</c> condition or an expression statement.
+/// </summary>
+public sealed record IrTagPost(IrLoc Loc, IrExpr Tag, IrExpr Message) : IrExpr(Loc);
+
+/// <summary>R36.9. <c>writer.Tag()</c>, the initializer of a tag local.</summary>
+public sealed record IrTagOf(IrLoc Loc, IrExpr Writer) : IrExpr(Loc);
 
 /// <summary>
 /// The <c>null</c> literal (R10.2). A distinct node rather than an <see cref="IrLiteral"/>

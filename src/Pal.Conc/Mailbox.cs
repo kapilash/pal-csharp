@@ -16,7 +16,10 @@ namespace PalLang;
 /// which only a program that uses a mailbox references (doc/translation.md R36.1). The claim is: messages are received in
 /// the order they were posted; <see cref="MailboxWriter{T}.Post"/> blocks while the mailbox
 /// holds <c>capacity</c> messages; <see cref="MailboxReader{T}.Receive"/> blocks while it is
-/// empty and not completed, and returns <c>false</c> once it is completed and empty.
+/// empty and not completed, and returns <c>false</c> once it is completed and empty;
+/// <see cref="MailboxTag{T}.Post"/> blocks while the mailbox is full and not completed,
+/// returns <c>false</c> without posting once it is completed, and otherwise posts and
+/// returns <c>true</c>.
 /// </para>
 /// <para>
 /// A verified program never posts after completing, nor completes twice (R36.6). Both
@@ -45,6 +48,25 @@ public sealed class MailboxWriter<T>
 
     /// <summary>No more messages will be posted. The reader drains what is left, then stops.</summary>
     public void Complete() => _queue.Complete();
+
+    /// <summary>
+    /// A tag of this mailbox (doc/translation.md R36.9): it posts, freely copied, and is told
+    /// by <see cref="MailboxTag{T}.Post"/> returning <c>false</c> once the mailbox is complete.
+    /// </summary>
+    public MailboxTag<T> Tag() => new(_queue);
+}
+
+/// <summary>A posting reference that cannot complete the mailbox (doc/translation.md R36.9).</summary>
+public sealed class MailboxTag<T>
+{
+    private readonly MailboxQueue<T> _queue;
+    internal MailboxTag(MailboxQueue<T> queue) => _queue = queue;
+
+    /// <summary>
+    /// Post a message, waiting while the mailbox is full; <c>false</c>, and nothing posted,
+    /// once the mailbox is complete.
+    /// </summary>
+    public bool Post(T message) => _queue.PostOpen(message);
 }
 
 /// <summary>The receiving end of a mailbox (doc/translation.md R36.2).</summary>
@@ -78,6 +100,19 @@ internal sealed class MailboxQueue<T>(int capacity)
             _items[(_head + _count) % _items.Length] = message;
             _count++;
             Monitor.PulseAll(_gate);
+        }
+    }
+
+    public bool PostOpen(T message)
+    {
+        lock (_gate)
+        {
+            while (_count == _items.Length && !_completed) Monitor.Wait(_gate);
+            if (_completed) return false;
+            _items[(_head + _count) % _items.Length] = message;
+            _count++;
+            Monitor.PulseAll(_gate);
+            return true;
         }
     }
 

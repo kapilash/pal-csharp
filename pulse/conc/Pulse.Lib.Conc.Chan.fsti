@@ -13,7 +13,9 @@ module TC = FStar.Tactics.Typeclasses
    resource `ack` handed back from receiver to sender, and a close protocol.
 
    `chan_live` is the handle (any fraction may send and receive); `chan_open` is
-   the right to send, and `close` takes all of it, so no send can follow a close.
+   the right to send, and `close` takes all of it, so no `send` can follow a close.
+   `send_ok` sends with `chan_live` alone and is told, by returning `false`, that the
+   channel was closed.
 
    Language-neutral: the capacity is a `nat`. Ported from pal-go's
    Pulse.Lib.Go.Chan, whose Go-specific payload helpers stay there.
@@ -101,6 +103,17 @@ divergent
 fn try_send (#a:Type0) (#inv:a -> slprop) (#p #q:perm) (c:chan a) (x:a)
   preserves chan_live c #p inv ** chan_open c #q
   requires  inv x
+  returns   sent:bool
+  ensures   (if sent then emp else inv x)
+
+(* Send without `chan_open`, on a buffered channel: blocks while the channel is full and
+   open, and returns `false`, handing `inv x` back, once it is closed. Any holder of
+   `chan_live` may call it, so the right to send can be shared freely; `close` still needs
+   all of `chan_open`, which whoever closes keeps. *)
+divergent
+fn send_ok (#a:Type0) (#inv:a -> slprop) (#p:perm) (c:chan a) (x:a)
+  preserves chan_live c #p inv
+  requires  inv x ** pure (capacity c > 0)
   returns   sent:bool
   ensures   (if sent then emp else inv x)
 

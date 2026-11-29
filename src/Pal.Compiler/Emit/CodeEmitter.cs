@@ -1790,6 +1790,28 @@ public sealed class CodeEmitter(
     private readonly Dictionary<string, List<(string Name, string? Before)>> _lent = [];
 
     /// <summary>R36.3. The endpoint slot an expression names, if it names one.</summary>
+    /// <summary>
+    /// R36.5. The name a posted message is folded and posted at. An array owned by a slot
+    /// (`new T[n]`, a parameter) is named by its binder, and the slot no longer owns it; so is
+    /// an owned object (R36.4), the message being the whole of it. Any other message is bound
+    /// to a name first: a read of a cell holding an array is related to what the cell holds,
+    /// so the array's `A.pts_to` is found at the name (as at any call). A name is used as it
+    /// is: a second `let` is a binder Pulse cannot see through, as R26.4 says of locals.
+    /// </summary>
+    private string MessageName(IrExpr posted)
+    {
+        if (posted is IrVar mv && _slots.TryGetValue(mv.Name, out var ms) && ms.Kind is SlotKind.Array or SlotKind.Object)
+        {
+            _objectLocals.RemoveAll(l => l.Binder == ms.Binder);
+            return ms.Binder;
+        }
+        var text = Expr(posted);
+        if (System.Text.RegularExpressions.Regex.IsMatch(text, @"^[A-Za-z_][\w']*$")) return text;
+        var message = Fresh();
+        Line($"let {message} = {text};");
+        return message;
+    }
+
     private Slot? Endpoint(IrExpr e) =>
         e is IrVar v && _slots.TryGetValue(v.Name, out var s) && s.Kind == SlotKind.Endpoint ? s : null;
 
@@ -2202,6 +2224,11 @@ public sealed class CodeEmitter(
             }
             // R36.3. An endpoint is dropped at whatever share it holds, which only the
             // library's implicit can name (F97).
+            if (local.Kind == SlotKind.Endpoint && local.Type is IrMailboxType { IsTag: true })
+            {
+                Line($"MB.drop_tag {local.Binder};");
+                continue;
+            }
             if (local.Kind == SlotKind.Endpoint)
             {
                 Line($"MB.{(((IrMailboxType)local.Type).IsWriter ? "drop_writer" : "drop_reader")} {local.Binder};");
@@ -2492,29 +2519,7 @@ public sealed class CodeEmitter(
             case IrPost po when Endpoint(po.Writer) is { } pw:
             {
                 var inv = Types.MessageInv(((IrMailboxType)pw.Type).Message);
-                string message;
-                // An array owned by a slot (`new T[n]`, a parameter) is named by its binder,
-                // and the slot no longer owns it. Any other message is bound to a name
-                // first: a read of a cell holding an array is related to what the cell holds,
-                // so the array's `A.pts_to` is found at the name (as at any call).
-                // R36.4. So is an owned object: the message is the whole of it.
-                if (po.Message is IrVar mv && _slots.TryGetValue(mv.Name, out var ms) && ms.Kind is SlotKind.Array or SlotKind.Object)
-                {
-                    message = ms.Binder;
-                    _objectLocals.RemoveAll(l => l.Binder == ms.Binder);
-                }
-                else
-                {
-                    // A name is used as it is: a second `let` is a binder Pulse cannot see
-                    // through, as R26.4 says of locals.
-                    var text = Expr(po.Message);
-                    if (System.Text.RegularExpressions.Regex.IsMatch(text, @"^[A-Za-z_][\w']*$")) message = text;
-                    else
-                    {
-                        message = Fresh();
-                        Line($"let {message} = {text};");
-                    }
-                }
+                var message = MessageName(po.Message);
                 Line($"fold ({inv} {message});");
                 Line($"MB.post {pw.Binder} {message};");
                 return;
@@ -2526,6 +2531,17 @@ public sealed class CodeEmitter(
                 Line($"MB.complete {cw.Binder};");
                 _objectLocals.RemoveAll(l => l.Kind == SlotKind.Endpoint && l.Name == cw.Name);
                 return;
+
+            // R36.9. `var tag = writer.Tag();`: the tag is the mailbox, found at the local's name.
+            case IrLocalDecl { Init: IrTagOf to } td when Endpoint(to.Writer) is { } tw:
+            {
+                var binder = Names.Local(td.Name);
+                Line($"let {binder} = MB.tag_of {tw.Binder};");
+                var tag = new Slot(td.Name, td.Type, SlotKind.Endpoint, binder);
+                _slots[td.Name] = tag;
+                _objectLocals.Add(tag);
+                return;
+            }
 
             // R36.5. The message the receive loop's test received: named, then its predicate
             // moved onto the name and opened (F98).
@@ -2787,7 +2803,9 @@ public sealed class CodeEmitter(
                 // The thread's half is passed to `__thread` by name: with several shares of one
                 // endpoint in the context Pulse will not choose among them (F97), and the
                 // emitter knows the share, because a split and its return are block-structured.
-                var endpoints = t.Body.Args.Select(Endpoint).OfType<Slot>().ToList();
+                // R36.9. A tag is not split: the thread's wrappers copy it.
+                var endpoints = t.Body.Args.Select(Endpoint).OfType<Slot>()
+                    .Where(e => e.Type is IrMailboxType { IsTag: false }).ToList();
                 string Split(Slot e, string verb) => $"MB.{verb}_{(((IrMailboxType)e.Type).IsWriter ? "writer" : "reader")} {e.Binder};";
                 var halves = new List<string>();
                 if (t.Kind is ThreadOpKind.Create)
@@ -5054,6 +5072,19 @@ public sealed class CodeEmitter(
         {
             case IrLiteral l:
                 return Types.Literal(l.Value, l.Type);
+
+            // R36.9. `tag.Post(x)`: a step, whose flag is the value. What a closed mailbox hands
+            // back is dropped, because the C# local cannot say which case it is in.
+            case IrTagPost tp when Endpoint(tp.Tag) is { } tg:
+            {
+                var inv = Types.MessageInv(((IrMailboxType)tg.Type).Message);
+                var message = MessageName(tp.Message);
+                var ok = Fresh();
+                Line($"fold ({inv} {message});");
+                Line($"let {ok} = MB.post_tag {tg.Binder} {message};");
+                Line($"MB.unsent {ok} {message};");
+                return ok;
+            }
 
             // R36.5. A receive loop's test: the receive is a step, and its flag is the test.
             // What it received is named by the `IrReceived` that opens the arm.
