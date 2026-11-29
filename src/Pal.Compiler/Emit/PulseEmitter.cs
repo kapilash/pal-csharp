@@ -690,7 +690,33 @@ public sealed class PulseEmitter(DiagnosticBag diagnostics)
                 });
             }
         }
-        return modules.ToImmutable();
+        return [.. modules.Select(WithoutUnusedMailbox)];
+    }
+
+    /// <summary>
+    /// R36.1. The <c>MB</c> alias is kept only in a module that uses it. An alias loads the
+    /// module it names, so a module that never posts or receives would otherwise check
+    /// against the mailbox and channel libraries for nothing: a different SMT context, and a
+    /// different text, so a different proof to re-check, for every module of every program.
+    /// The line is removed and the line map shifted past it.
+    /// </summary>
+    private static EmittedModule WithoutUnusedMailbox(EmittedModule m)
+    {
+        const string alias = "module MB = Pulse.Lib.CSharp.Mailbox\n";
+        static (string Text, int Line) Drop(string text)
+        {
+            var at = text.IndexOf(alias, StringComparison.Ordinal);
+            if (at < 0 || text.IndexOf("MB.", StringComparison.Ordinal) >= 0) return (text, 0);
+            var line = 1 + text.Take(at).Count(c => c == '\n');
+            return (text.Remove(at, alias.Length), line);
+        }
+        var (text, removed) = Drop(m.Text);
+        var result = removed == 0 ? m : m with
+        {
+            Text = text,
+            Origins = [.. m.Origins.Select(o => o.Line > removed ? o with { Line = o.Line - 1 } : o)],
+        };
+        return result.Interface is { } iface ? result with { Interface = Drop(iface).Text } : result;
     }
 
     /// <summary>

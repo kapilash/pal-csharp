@@ -11278,6 +11278,14 @@ lookup from their namespace `System.Collections.Generic` then found the internal
 is matched by full type name (`PalLang.MailboxReader<T>`), so the frontend does not care
 which assembly the type comes from.
 
+The emitted module's alias `module MB = Pulse.Lib.CSharp.Mailbox` is kept **only in a
+module that uses it** (`PulseEmitter.WithoutUnusedMailbox`). An alias loads the module it
+names, so a module that never posts or receives would otherwise check against the mailbox
+and channel libraries for nothing: a larger SMT context, and a new text, so a new proof to
+re-check. Every module of every program not using mailboxes emits byte-for-byte as before
+§36, so their checked proofs are reused. One of them,
+`samples/dotnet-runtime`'s `OrderedDictionary.TryInsert`, peaks at 12 GB re-checked alone.
+
 ### R36.2 The C# surface
 
 ```csharp
