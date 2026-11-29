@@ -195,6 +195,7 @@ with the master of nightly-2026-10-31, with Z3 5.3.0. That build's installed
 | F93 | **A shared class's image verifies as R34.4–R34.10 state it**, with one correction found by hand-executing them: the lock invariant is stated about the record *without* the lock (`class_C__frozen`), because `L.new_lock` spends the invariant before the record that holds the lock can exist. The handle `exists* p. B.pts_to this #p r ** L.lock_alive …` is duplicable by `B.share`/`L.share` and sendable by instance resolution alone, so two threads can each be given a copy and joined. A guarded field written without the lock, a release that breaks the invariant, and a release without the lock each fail at that operation. | `test/pulse_facts/SharedFacts.fst`: the constructor, `TryBump`, a two-thread client, and three `expect_failure` negatives, each confirmed alone. Relied on by §34. |
 | F94 | **A thread is three ordinary calls of wrappers built from its body's signature** (R34.10): `__thread` preserves the body's precondition, which fixes the ghost values the thread's type mentions without the caller naming any; `__start` `dup`s a shared handle and starts; `__join` joins and drops the extra handle. `CT.create` does not accept a lambda (`fun () -> M a` is an F\* term of type `unit`), so the body is a named `divergent fn` taking `()` last. A C# array is sendable through `Pulse.Lib.CSharp.Array.Base.is_send_pts_to`, Pulse's array instance on its storage; without it `CT.create` fails with *Could not solve typeclass constraint*. Writing an array while a thread owns it fails at the write, on `A.pts_to`. | `test/pulse_facts/ThreadFacts.fst`: an array-owning and a handle-sharing thread body, their wrappers, a client that runs both and reads the array after `Join()`, and the race as an `expect_failure` negative, confirmed alone. Relied on by R34.10. |
 | F95 | **A lock owns a guarded array through a reference in the frozen record, not in the guarded cell** (R34.5). With the reference in the cell, a critical section `if (ok) { _items[_count] = v; _count = _count + 1; }` fails at the `fold` before `Release()`: the context holds `A.pts_to g.fld_items _` while the invariant asks for `A.pts_to (match ok with true -> { g with count = … } \| false -> g).fld_items _`. Moving the reference to the frozen record (`[GuardedBy] readonly`), the same method verifies unchanged. The constructor then needs one `rewrite` from the allocated local to `frz.frz_items`. `J.full` and `NullableArray.pts_to` are `is_send` by a proof (recursion over `rows`), so a lock may own a jagged array. | Hand-edited translations of a bounded stack (`int[]`) and a pool (`byte[]?[]`), both verified; then `test/shared_pool`. Instances in `Pulse.Lib.CSharp.Jagged` and `NullableArray`. |
+| F96 | **A `pure` conjunct of the shared handle is known after the handle's first `unfold`, for the rest of the method** (R34.5, R34.6). The method reads the record once (`unfold`, `B.op_Bang`, `fold`); the `fold` keeps the fact in the context, so `new byte[_size]` after `Release()` proves `0 <= _size` from the handle alone. With the same conjunct in the lock invariant it fails: `Failed to prove: FStar.Int32.v rec_var_this.fld__size >= 0`. Adding the conjunct changed nothing else: the handle's `dup` proof, `is_send` instance, the constructor's `fold` and a two-thread client verify as before. | A hand-edited translation of `test/shared_pool`'s pool with `Rent` allocating after `Release()`, verified; then `test/shared_pool`. |
 
 F1 and F8 together **retire** the plan's original top risk: no `cont`-flag rotation and no
 auto-generated short-circuit invariants are needed. F2 introduces a new obligation
@@ -10464,14 +10465,12 @@ critical section, and clients that pass, call and create shared objects) and
 instance method, return a value, and are created and joined in a loop), each with its
 variant. `test/shared_pool` is a buffer pool, with a guarded free list of type `byte[]?[]`.
 There are
-seven `test/pulse_refusals` cases (`Shared*`, `Thread*`) and twenty-six `test/diagnostics`
+eight `test/pulse_refusals` cases (`Shared*`, `Thread*`) and twenty-six `test/diagnostics`
 cases, six of them the constructor escape rule (`SharedCtor*`, PALCS0746, R34.8). A shared
 constructor's body is still only writes of its own fields from parameters and constants:
 reading a field there is refused (PALCS0400), as is any other statement (PALCS0001).
 **Not yet:** guarded fields of class type, and guarded array fields that are not
-`readonly` (refused for now). An `[Invariant]` over `readonly` fields alone holds only
-inside a critical section, although nothing can change it; a pool that allocates outside
-the lock cannot use it there. and threads given a recursive structure, whose
+`readonly` (refused for now). and threads given a recursive structure, whose
 `is_send` instance has to be proved by recursion (R34.10). This section preceded the emitter, per §0 rule 1.
 The Pulse library it targets exists and verifies: `Pulse.Lib.Conc.Lock` and
 `Pulse.Lib.Conc.Thread`, vendored from `pulse-conc`. `test/pulse_facts/SharedFacts.fst`
@@ -10636,6 +10635,21 @@ let class_C__locked (f: class_C__frozen) : slprop =
 
 It is R3.10's invariant with the frozen record as a parameter instead of an existential.
 
+**A clause about `readonly` fields alone belongs to the handle, not the lock.** Each
+`[Invariant]` is split at its top-level `&&`. A conjunct is *frozen* when every field it
+names is a `readonly` field held in the raw record, and it calls nothing and has no `Old`.
+Guarded fields don't qualify, and neither do lock-owned arrays: `_slots.Length` is a fact
+about the lock's contents. A frozen conjunct is a fact about a record nobody can change,
+so it needs no lock to stay true. It is stated in the handle (R34.6), over `r`, and leaves
+the lock's invariant. Every other conjunct stays here. The test is computed in one place,
+`IrClass.FrozenInvariants` (§0 rule 3a).
+
+In the lock, `0 <= _size` would be known only between `Wait()` and `Release()`, though
+nothing can change it. A pool's `Rent` that allocates a fresh `new byte[_size]` after
+releasing would then fail to prove the length non-negative. In the handle it is known
+wherever the method has read the record, which R34.8's "reading the record once" does at
+the first use of the object (F96).
+
 **A guarded array field** is `[GuardedBy] readonly`, and contributes its contents exactly
 as R3.10a has an owned class's array field contribute them, with the reference read from
 the frozen record:
@@ -10679,7 +10693,8 @@ reads a guarded field is PALCS0523, as before, and for the same reason.
 
 ```fstar
 let class_C__shared ([@@@mkey] this: class_C) (r: class_C__raw) : slprop =
-  exists* (p: perm). B.pts_to this #p r ** L.lock_alive r.fld_gate #p (class_C__locked (class_C__frozen_of r))
+  exists* (p: perm). B.pts_to this #p r ** L.lock_alive r.fld_gate #p (class_C__locked (class_C__frozen_of r)) **
+                     pure (<the frozen conjuncts, over r>)
 ```
 
 Every occurrence of `C` as a parameter, a receiver, a result or a captured variable carries
@@ -10806,7 +10821,9 @@ returns, provided the constructor does not let `this` escape. So:
   because finalizers are already refused (PALCS0591). Reflection and `Unsafe` are outside
   the language pal-csharp verifies.
 * At the `fold`, the `[Invariant]` must hold of the guarded fields as the constructor
-  leaves them. This is the obligation R4.12 already has for an ordinary class.
+  leaves them. This is the obligation R4.12 already has for an ordinary class. The frozen
+  conjuncts (R34.5) are the obligation of the handle's `fold`, the constructor's last
+  step, over the record it built.
 
 Creating the lock in place would need a lock that is created holding nothing and is given
 its invariant later. `L.new_lock` spends the invariant at creation, as

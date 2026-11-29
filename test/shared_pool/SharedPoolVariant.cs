@@ -37,8 +37,8 @@ public sealed class Stash
             _lock.Release();
             return found!;
         }
-        byte[] made = new byte[_width];
         _lock.Release();
+        byte[] made = new byte[_width];
         return made;
     }
 

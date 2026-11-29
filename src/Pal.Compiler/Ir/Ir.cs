@@ -1149,6 +1149,40 @@ public sealed record IrClass(
     public bool IsShared => LockField is not null;
 
     /// <summary>
+    /// R34.5. The <c>[Invariant]</c> conjuncts (split at top-level <c>&amp;&amp;</c>) that name only
+    /// <c>readonly</c> fields held in the raw record, and call nothing: facts about a record
+    /// nobody changes, so the handle states them rather than the lock. Every pass asks here.
+    /// </summary>
+    public ImmutableArray<IrExpr> FrozenInvariants => [.. Conjuncts().Where(IsFrozen)];
+
+    /// <summary>R34.5. The remaining conjuncts: the lock's.</summary>
+    public ImmutableArray<IrExpr> LockedInvariants => [.. Conjuncts().Where(c => !IsFrozen(c))];
+
+    private IEnumerable<IrExpr> Conjuncts()
+    {
+        static IEnumerable<IrExpr> Split(IrExpr e) =>
+            e is IrBinary { Op: BinOp.And } b ? Split(b.Left).Concat(Split(b.Right)) : [e];
+        return Invariants.SelectMany(Split);
+    }
+
+    private bool IsFrozen(IrExpr conjunct)
+    {
+        var fields = Fields.ToDictionary(f => f.Name);
+        bool Frozen(string name) =>
+            !fields.TryGetValue(name, out var f) || (!f.InCell && !f.IsLockOwnedArray && f.Type is not IrLockType);
+        foreach (var e in Pal.Compiler.Passes.Check.Subexpressions(conjunct))
+        {
+            switch (e)
+            {
+                case IrCall or IrOld: return false;
+                case IrVar v when !Frozen(v.Name): return false;
+                case IrField { Receiver: IrVar { Name: "this" } } f when !Frozen(f.Field): return false;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>
     /// R12.1. <c>[Plain]</c>: the class carries no derived ownership. Only its
     /// representation is emitted — no model type, no invariant, no case lemmas — and no
     /// contract mentioning it gains an automatic conjunct. Whatever owns its cells is

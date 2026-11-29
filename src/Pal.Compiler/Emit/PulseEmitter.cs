@@ -1209,7 +1209,7 @@ public sealed class PulseEmitter(DiagnosticBag diagnostics)
                 f.IsLockOwnedArray ? Names.Contents(f.Name) : $"frz.{Names.FrozenField(f.Name)}",
                 MethodPlan.KindOf(f.Type), f.Type));
         var clauses = lockOwned.Select(f => $"Seq.length {Names.Contents(f.Name)} <= 2147483647")
-            .Concat(c.Invariants.Select(i => _spec.AsProp(_spec.Emit(i, scope)))).ToList();
+            .Concat(c.LockedInvariants.Select(i => _spec.AsProp(_spec.Emit(i, scope)))).ToList();
         var contents = string.Concat(lockOwned.Select(f =>
             $" ({Names.Contents(f.Name)}: {Local(Types.Contents((IrArrayType)f.Type))})"));
         sb.AppendLine($"let {Names.ClassLocked(c.Name)} (frz: {frozen}) : slprop =");
@@ -1223,13 +1223,23 @@ public sealed class PulseEmitter(DiagnosticBag diagnostics)
         sb.AppendLine("  FStar.Tactics.Typeclasses.solve");
         sb.AppendLine();
 
-        // R34.6. The handle: some share of the raw record and of the lock, the same in every copy.
+        // R34.5. Facts about the readonly fields, read from the raw record, which never changes.
+        var obsScope = new SpecScope { DefiningClass = c.Name };
+        foreach (var f in frozenFields.Where(f => !f.IsLockOwnedArray))
+            obsScope.Bind(f.Name, new Term($"r.{Names.Field(f.Name)}", MethodPlan.KindOf(f.Type), f.Type));
+        var frozenClauses = c.FrozenInvariants.Select(i => _spec.AsProp(_spec.Emit(i, obsScope))).ToList();
+
+        // R34.6. The handle: some share of the raw record and of the lock, the same in every
+        // copy, and the frozen conjuncts, which hold of the record forever.
         var shared = Names.ClassShared(c.Name);
         var gate = $"r.{Names.Field(lockField.Name)}";
         sb.AppendLine($"let {shared} ([@@@mkey] this: {Names.ClassType(c.Name)}) (r: {raw}) : slprop =");
         sb.AppendLine("  exists* (p: perm).");
         sb.AppendLine("    B.pts_to this #p r **");
-        sb.AppendLine($"    L.lock_alive {gate} #p ({Names.ClassLocked(c.Name)} ({Names.ClassFrozenOf(c.Name)} r))");
+        sb.AppendLine($"    L.lock_alive {gate} #p ({Names.ClassLocked(c.Name)} ({Names.ClassFrozenOf(c.Name)} r))" +
+                      (frozenClauses.Count == 0 ? "" : " **"));
+        if (frozenClauses.Count > 0)
+            sb.AppendLine($"    pure ({SpecEmitter.Conjunction(frozenClauses)})");
         sb.AppendLine();
         sb.AppendLine("ghost");
         sb.AppendLine($"fn {Names.ClassSharedDup(c.Name)} (this: {Names.ClassType(c.Name)}) (r: {raw}) ()");
@@ -1251,9 +1261,6 @@ public sealed class PulseEmitter(DiagnosticBag diagnostics)
         sb.AppendLine();
 
         // R34.5. `[Spec]` members are functions of the raw record, which never changes.
-        var obsScope = new SpecScope { DefiningClass = c.Name };
-        foreach (var f in frozenFields)
-            obsScope.Bind(f.Name, new Term($"r.{Names.Field(f.Name)}", MethodPlan.KindOf(f.Type), f.Type));
         foreach (var o in c.Observations)
         {
             var (ret, text) = o.ReturnType switch

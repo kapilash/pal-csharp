@@ -3,8 +3,10 @@ using System.Threading;
 
 // doc/translation.md R34.5: a buffer pool. The free list is a jagged array whose
 // reference never changes (`readonly`) and whose contents only the lock's holder touches
-// (`[GuardedBy]`). Every buffer on it has the pool's buffer size.
-[Invariant("0 <= _count && _count <= _slots.Length && 0 <= _size")]
+// (`[GuardedBy]`). Every buffer on it has the pool's buffer size. `0 <= _size` is about a
+// readonly field alone, so the handle states it and it is known outside the lock too.
+[Invariant("0 <= _size")]
+[Invariant("0 <= _count && _count <= _slots.Length")]
 [Invariant("Forall((int k) => Implies(0 <= k && k < _count, _slots[k] != null && _slots[k].Length == _size))")]
 public sealed class Pool
 {
@@ -26,16 +28,16 @@ public sealed class Pool
     }
 
     // R35.4 under the lock: the top buffer moves out to the caller, and its slot is
-    // emptied before the lock is released. An empty pool allocates a fresh buffer.
+    // emptied before the lock is released. An empty pool allocates a fresh buffer, after
+    // releasing the lock: its size is a fact of the handle (R34.5).
     [Ensures("Result.Length == @this.Size")]
     public byte[] Rent()
     {
         _gate.Wait();
         if (_count == 0)
         {
-            var fresh = new byte[_size];
             _gate.Release();
-            return fresh;
+            return new byte[_size];
         }
         _count = _count - 1;
         var b = _slots[_count];
