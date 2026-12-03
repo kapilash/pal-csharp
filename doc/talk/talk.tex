@@ -1,0 +1,902 @@
+\documentclass[aspectratio=169,10pt]{beamer}
+\usetheme[progressbar=frametitle,numbering=fraction]{metropolis}
+\usepackage[T1]{fontenc}
+\usepackage{booktabs}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,backgrounds}
+
+\definecolor{kw}{HTML}{1F4E9A}
+\definecolor{cm}{HTML}{6A737D}
+\definecolor{st}{HTML}{A33A00}
+\definecolor{hl}{HTML}{C0392B}
+\definecolor{ok}{HTML}{1E7B34}
+\definecolor{soft}{HTML}{EEF2F8}
+
+\lstdefinelanguage{Pulse}{
+  morekeywords={fn,requires,ensures,preserves,returns,let,ghost,divergent,val,instance,
+    fold,unfold,rewrite,as,with,if,then,else,while,match,module,type,noeq,open,
+    exists*,forall*,emp,pure,invariant,mut,decreases},
+  sensitive=true,
+  morecomment=[l]{//},
+  morecomment=[s]{(*}{*)},
+  morestring=[b]",
+}
+\lstset{
+  basicstyle=\ttfamily\scriptsize,
+  keywordstyle=\color{kw}\bfseries,
+  commentstyle=\color{cm}\itshape,
+  stringstyle=\color{st},
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false,
+  breaklines=false,
+  frame=none,
+  backgroundcolor=\color{soft},
+  xleftmargin=3pt, xrightmargin=3pt,
+  aboveskip=4pt, belowskip=4pt,
+  escapeinside={<@}{@>},
+}
+\lstdefinestyle{cs}{language=[Sharp]C, morekeywords={var,out,readonly,sealed,bool}}
+\lstdefinestyle{go}{language=Go}
+\lstdefinestyle{pulse}{language=Pulse}
+\lstdefinelanguage{Go}{
+  morekeywords={func,type,chan,struct,return,if,for,range,go,package,import,var,int,bool},
+  sensitive=true, morecomment=[l]{//}, morestring=[b]"}
+
+\newcommand{\bad}[1]{\textcolor{hl}{#1}}
+\newcommand{\good}[1]{\textcolor{ok}{#1}}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\title{Shared concurrency for Pulse front ends}
+\subtitle{pulse-conc, pal-go, and Pony's capabilities in verified C\#}
+\author{Hemanth Kapila}
+\date{December 2026}
+
+\begin{document}
+
+\maketitle
+
+% ---------------------------------------------------------------------------
+\begin{frame}{This talk: concurrency, verified}
+\begin{columns}[T]
+\column{0.52\textwidth}
+\textbf{What we added}
+\begin{itemize}\small
+  \item \textbf{pulse-conc}: verified Pulse contracts for locks, threads and channels,
+        written to be shared by front ends
+  \item \textbf{pal-csharp}
+  \begin{itemize}\footnotesize
+    \item threads, and classes whose fields are guarded by a lock
+    \item arrays of arrays (\code{byte[][]})
+    \item mailboxes: actors whose messages follow Pony's capabilities
+    \item a buffer pool, as the running example
+  \end{itemize}
+  \item \textbf{pal-go}: the Go counterpart of pal-csharp, on the same contracts
+\end{itemize}
+\column{0.46\textwidth}
+\textbf{Plan}
+\begin{enumerate}\small
+  \item \textbf{pulse-conc}: one set of contracts for every front end
+  \item \textbf{pal-go}: a second front end on the same contracts
+  \item \textbf{pal-csharp}: shared objects, then actors, through Pony's eyes
+\end{enumerate}
+\end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------------------
+\begin{frame}[fragile]{Where we end up: an actor in ordinary C\#, verified race-free}
+\begin{columns}[T]
+\column{0.58\textwidth}
+\begin{lstlisting}[style=cs]
+// Crate: an ordinary sealed class with a [Model]. No lock.
+[Requires("totals.Length >= 1")]
+static void Tally(MailboxReader<Crate> inbox, int[] totals) {
+  while (inbox.Receive(out var c))  // the actor
+    totals[0] = c.Count();          // owns c and totals
+}
+static void Ship(MailboxWriter<Crate> outbox) {
+  var c = new Crate();
+  c.Add(); c.Add();
+  outbox.Post(c);                   // c moves: no copy
+  <@\bad{// c.Count();   rejected: c is no longer ours}@>
+}
+[Requires("totals.Length >= 1")]
+static void Run(int[] totals) {
+  var (outbox, inbox) = Mailbox.Create<Crate>(2);
+  var packer = new Thread(() => Tally(inbox, totals));
+  packer.Start(); Ship(outbox); Ship(outbox);
+  outbox.Complete();                <@\good{// no post can follow}@>
+  packer.Join();
+}
+\end{lstlisting}
+\column{0.40\textwidth}
+\small
+\begin{itemize}
+  \item an actor is a thread whose body is a receive loop
+  \item \textbf{its state needs no lock}: \code{totals} and each received \code{c}
+        are its alone
+  \item \code{Crate} messages are \textbf{\texttt{iso}}: \code{Post} hands the whole object over
+  \item a use after \code{Post}, a \code{Post} after \code{Complete()}, or
+        \code{Complete()} while another thread may still post: each fails in Pulse at that line
+\end{itemize}
+\vspace{0.5em}
+\footnotesize\code{test/mailbox\_actors/MailboxOwned.cs}
+\end{columns}
+\end{frame}
+
+% ===========================================================================
+\section{pulse-conc: one library, many languages}
+
+\begin{frame}{One contract, many front ends}
+\centering
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners=3pt, align=center, font=\small, minimum height=0.8cm, inner sep=4pt},
+  lib/.style={box, fill=kw!12, draw=kw, thick},
+  wrap/.style={box, fill=soft},
+  rt/.style={box, fill=white, dashed},
+  >={Stealth[length=2mm]}]
+  \node[lib, minimum width=8.5cm] (conc) {\textbf{pulse-conc}: \code{Pulse.Lib.Conc.\{Lock, Thread, Chan\}}\\
+     \footnotesize \code{.fsti} contract + \code{.fst} implementation, no \code{assume}/\code{admit}};
+  \node[box, below=0.5cm of conc, minimum width=8.5cm, fill=gray!8] (pulse) {\footnotesize Pulse: \code{SpinLock}, \code{ConditionVar}, \code{Send.fork'}, \code{GhostPCMReference}};
+  \node[wrap, above left=1.1cm and -2.6cm of conc] (go) {\code{Pulse.Lib.Go.*}\\\footnotesize \code{cap(ch)}, payloads, \code{WaitGroup}, \dots};
+  \node[wrap, above right=1.1cm and -2.6cm of conc] (cs) {\code{Pulse.Lib.CSharp.Mailbox}\\\footnotesize endpoints, tags, Ask};
+  \node[rt, above=0.8cm of go] (gort) {\code{sync.Mutex}, \code{chan T}, \code{go}};
+  \node[rt, above=0.8cm of cs] (csrt) {\code{SemaphoreSlim}, \code{Thread}, \code{Pal.Conc}};
+  \draw[->, thick] (go) -- node[left,font=\footnotesize]{vendored} (conc);
+  \draw[->, thick] (cs) -- node[right,font=\footnotesize]{vendored} (conc);
+  \draw[->] (conc) -- (pulse);
+  \draw[->, dashed, hl] (gort) -- node[left,font=\footnotesize,hl]{trusted binding} (go);
+  \draw[->, dashed, hl] (csrt) -- node[right,font=\footnotesize,hl]{trusted binding} (cs);
+\end{tikzpicture}
+\vspace{0.3em}
+
+\footnotesize
+Both front ends vendor pulse-conc at the same commit, and each keeps a thin wrapper of its own.\\
+Planned for pulse-conc: \code{Counter} (\code{WaitGroup}, \code{CountdownEvent}), \code{RWLock}, \code{Once}, \code{Atomic}.
+\end{frame}
+
+% ---------------------------------------------------------------------------
+\begin{frame}{What ``language-neutral'' means}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\textbf{In pulse-conc}
+\begin{itemize}\small
+  \item capacities are \code{nat}; buffers are \code{FStar.Seq}
+  \item no machine integers
+  \item no language's rules: no Go panics, no C\# exceptions
+  \item the runtime's shape, not its name:\\
+        \code{create} / \code{start} / \code{join} because both C\#'s \code{Thread}
+        and POSIX separate them
+  \item binding obligations stated in the \code{.fsti} (Lock, Thread)
+\end{itemize}
+\column{0.5\textwidth}
+\textbf{In each front end's wrapper}
+\begin{itemize}\small
+  \item pal-go: an \code{int64} capacity for \code{cap(ch)}; payload invariants for
+        values, pointers and slices; \code{WaitGroup}, \code{RWMutex}, \code{Once},
+        atomics, built on \code{Conc.Lock}
+  \item pal-csharp: a mailbox is \emph{two endpoints} over one channel;
+        tags; one-shot reply channels
+  \item and the claim ``\emph{this} runtime implements \emph{that} \code{.fsti}''
+\end{itemize}
+\end{columns}
+\vspace{0.3em}
+\begin{alertblock}{The test of neutrality}
+A front end binds to \code{Pulse.Lib.Conc.*}, never to \code{Pulse.Lib.SpinLock} directly,
+Client proofs see only the \code{.fsti}, so a better implementation of a contract can replace the
+old one without changing them.
+\end{alertblock}
+\end{frame}
+
+% ---------------------------------------------------------------------------
+\begin{frame}{What ``verified'' means here: consistent, not faithful}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\textbf{Proved}
+\begin{itemize}\small
+  \item every \code{.fsti} has an \code{.fst} checked against it
+  \item no \code{assume}, no \code{admit}; the Makefile refuses \code{ADMIT}
+  \item so each contract is realisable: a client cannot prove \code{False} from it
+        (relative to Pulse's own library)
+\end{itemize}
+\textbf{Trusted}
+\begin{itemize}\small
+  \item a translated program runs on \emph{its runtime's} lock or channel,
+        not on our \code{.fst}
+  \item ``\code{SemaphoreSlim(1,1)} implements \code{Lock}'' is the front end's claim
+\end{itemize}
+\column{0.5\textwidth}
+\textbf{The contracts keep that claim small}
+\begin{itemize}\small
+  \item \textbf{Lock}: re-entry must not return. In return, a release always comes
+        from the acquiring thread.
+  \item \textbf{Thread}: what a thread did happens-before \code{join} returns
+  \item \textbf{Chan}: each value received was sent, and is received once; its send
+        happens-before its receive; nothing is accepted after \code{close}
+  \item ordering and blocking are behaviour, not soundness: no proof relies on FIFO
+\end{itemize}
+\vspace{0.3em}
+\small pal-csharp's runtime side: \code{SemaphoreSlim} and \code{Thread} from the BCL, and
+\code{Pal.Conc/Mailbox.cs} (206 lines, a ring buffer under a \code{Monitor})
+\end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------------------
+\begin{frame}[fragile]{\code{Lock}: non-re-entrancy is part of the contract}
+\begin{columns}[T]
+\column{0.55\textwidth}
+\begin{lstlisting}[style=pulse]
+val lock_alive ([@@@mkey] l:lock) (#p:perm) (v:slprop) : slprop
+val lock_acquired (l:lock) : slprop     (* NOT is_send *)
+
+fn new_lock (v:slprop)
+  requires v  returns l:lock  ensures lock_alive l v
+
+divergent
+fn acquire (#v:slprop) (#p:perm) (l:lock)
+  preserves lock_alive l #p v
+  ensures v
+  ensures lock_acquired l
+
+fn release (#v:slprop) (#p:perm) (l:lock)
+  preserves lock_alive l #p v
+  requires lock_acquired l
+  requires v
+\end{lstlisting}
+\column{0.43\textwidth}
+\footnotesize
+\begin{itemize}
+  \item \code{acquire} hands out \code{v} for a share of \code{lock\_alive}.
+        A second \code{acquire} by the holder would hand it out \emph{twice}, while
+        the holder may have broken it: two full permissions, contradictory facts.
+  \item So re-entry must never return: block forever, or fail.
+  \item \good{Binds}: Go's \code{sync.Mutex}, C\#'s \code{SemaphoreSlim(1,1)}.
+  \item \bad{Does not bind}: C\#'s \code{lock}/\code{Monitor}, a recursive mutex.
+        pal-csharp refuses them.
+  \item \code{lock\_acquired} is not sendable: a release always comes from the
+        acquiring thread, so locks that check their owner fit too.
+\end{itemize}
+\end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------------------
+\begin{frame}[fragile]{\code{Thread}: create, start, join}
+\begin{columns}[T]
+\column{0.55\textwidth}
+\begin{lstlisting}[style=pulse]
+val thread (pre post:slprop) : Type0
+val unstarted (t:thread pre post) : slprop
+val joinable  (t:thread pre post) : slprop
+
+fn create (pre post:slprop) {| is_send post |}
+  (f:unit -> stt_div unit pre (fun _ -> post))
+  returns t:thread pre post
+  ensures unstarted t
+
+fn start {| is_send pre |} (t:thread pre post)
+  requires unstarted t
+  requires pre
+  ensures joinable t
+
+divergent
+fn join (t:thread pre post)
+  requires joinable t
+  ensures post
+\end{lstlisting}
+\column{0.43\textwidth}
+\footnotesize
+\begin{itemize}
+  \item C\#'s \code{new Thread} / \code{Start()} / \code{Join()} use all three;
+        Go's \code{go f(x)} is \code{create} then \code{start}
+  \item \code{start} spends \code{pre}, once: starting twice does not verify
+        (C\# would throw \code{ThreadStateException})
+  \item \code{join} returns \code{post}, once
+  \item never joining is fine: Pulse is affine, the postcondition is lost
+  \item implemented on \code{Pulse.Lib.Send.fork'} and a one-shot
+        \code{ConditionVar}
+  \item binding obligation: everything the thread did happens-before
+        \code{join} returns (\code{Thread.Join}, \code{pthread\_join})
+\end{itemize}
+\end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------------------
+\begin{frame}[fragile]{\code{Chan}: send, receive, close}
+\begin{columns}[T]
+\column{0.57\textwidth}
+\begin{lstlisting}[style=pulse]
+val chan_live (c:chan a) (#p:perm) (inv:a -> slprop) : slprop
+val chan_open (c:chan a) (#q:perm) : slprop  (* ghost PCM *)
+fn new_chan (inv:a -> slprop) (cap:nat) returns c:chan a
+  ensures chan_live c #1.0R inv ** chan_open c #1.0R
+fn send (c:chan a) (x:a)
+  preserves chan_live c #p inv ** chan_open c #q
+  requires  inv x                 (* ownership moves *)
+fn recv_ok (c:chan a) (def:a)
+  preserves chan_live c #p inv
+  returns   res:(a & bool)
+  ensures   (if snd res then inv (fst res) else emp)
+fn close (c:chan a)
+  preserves chan_live c #p inv
+  requires  chan_open c #1.0R    (* all of it *)
+fn send_ok (c:chan a) (x:a)      (* no chan_open *)
+  preserves chan_live c #p inv
+  requires  inv x ** pure (capacity c > 0)
+  returns   sent:bool
+  ensures   (if sent then emp else inv x)
+\end{lstlisting}
+\column{0.41\textwidth}
+\footnotesize
+\begin{tabular}{@{}lll@{}}
+\toprule
+& \textbf{Go} & \textbf{C\#} \\
+\midrule
+\code{send} & \code{ch <- x} & \code{Post(x)} \\
+\code{recv\_ok} & \code{v, ok := <-ch} & \code{Receive(out m)} \\
+\code{close} & \code{close(ch)} & \code{Complete()} \\
+\code{send\_ok} & --- & a tag's \code{Post(x)} \\
+\bottomrule
+\end{tabular}
+\begin{itemize}
+  \item \code{send} spends \code{inv x}; \code{recv\_ok} returns it
+  \item \code{chan\_open}, a fractional ghost witness: \code{close} needs all of it,
+        so double close and send-after-close are \bad{static errors}
+  \item \code{send\_ok}: no right to close needed; \code{false} once closed,
+        \code{inv x} handed back
+  \item also: rendezvous, \code{try\_*}; no axioms
+\end{itemize}
+\end{columns}
+\end{frame}
+
+% ===========================================================================
+\section{pal-go: a second front end on the same contracts}
+
+\begin{frame}{pal-go: the Go analogue of PAL}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\small
+\begin{itemize}
+  \item ordinary Go; contracts in \code{//pal:} comments, no runtime package
+  \item translator on \code{go/packages} + \code{go/types}
+  \item integers with overflow, slices, structs, maps,
+        strings, generics, interfaces, closures, \code{defer}
+  \item examples: \code{varint}, \code{adler32}, \code{utf8}, \code{strconv}
+  \item \code{pdqsort}: the 15 functions behind Go's \code{slices.Sort}, each an annotated
+        copy that \code{//pal:matches} checks is syntactically identical to \code{GOROOT}'s;
+        proved sorted and a permutation
+\end{itemize}
+\column{0.5\textwidth}
+\textbf{Concurrency, zero axioms}
+\small
+\begin{itemize}
+  \item \code{sync.Mutex} with lock invariants
+  \item typed channels, \code{select}, \code{close}, \code{range};
+        double close and send-after-close are static errors
+  \item goroutines, closures included
+  \item \code{WaitGroup}: done-tokens in an authoritative \code{nat} PCM,
+        so no negative counter
+  \item \code{RWMutex} (fractional readers), \code{Once} (safe publication),
+        \code{sync/atomic}
+  \item parallel quicksort over disjoint subslices, proved sorted and a permutation
+\end{itemize}
+\end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------------------
+\begin{frame}[fragile]{pal-go: ownership moves with the message}
+\begin{columns}[T]
+\column{0.55\textwidth}
+\begin{lstlisting}[style=go]
+type Task struct { ID, Input, Output int }
+
+//pal:invariant func(t *Task) bool {
+//  return t.ID >= 0 && t.Input >= 0 && t.Input <= 1000000 }
+type TaskChan chan *Task
+
+//pal:invariant func(t *Task) bool {
+//  return t.ID >= 0 && t.Input >= 0 && t.Input <= 1000000 &&
+//         t.Output == t.Input*t.Input }
+type DoneChan chan *Task
+
+//pal:consumes wg
+func Worker(in TaskChan, out DoneChan, m *Metrics,
+            wg *sync.WaitGroup) {
+    t := <-in                     // t is the worker's
+    t.Output = t.Input * t.Input
+    out <- t                      // and now downstream's
+    m.RecordComplete()            // under m's mutex
+    wg.Done()
+}
+\end{lstlisting}
+\column{0.43\textwidth}
+\footnotesize
+\begin{itemize}
+  \item a named channel type carries a \emph{protocol}: its \code{inv x} is
+        ``\code{x} points to a \code{Task}, and the invariant holds''
+  \item \code{out <- t} must prove \code{DoneChan}'s invariant: the worker's
+        result is checked at the send
+  \item after the send, \code{t} is not the worker's: a write to it
+        \bad{fails} (\code{chan\_use\_after\_send})
+  \item \code{Metrics}: a mutex-guarded struct with a relational invariant
+        (\code{completed <= submitted}); \code{WaitGroup} with done-tokens
+  \item on pulse-conc: \code{TaskChan} and \code{DoneChan} are \code{Chan}s,
+        \code{m.mu} is a \code{Lock}, \code{go Worker(...)} is a \code{Thread}
+\end{itemize}
+\vspace{0.3em}
+\code{examples/pipeline/pipeline.go}
+\end{columns}
+\end{frame}
+
+% ===========================================================================
+\section{pal-csharp: shared objects}
+
+\begin{frame}[fragile]{A shared class}
+\begin{columns}[T]
+\column{0.47\textwidth}
+\begin{lstlisting}[style=cs]
+[Invariant("0 <= _count && _count <= _limit")]
+public sealed class Tally {
+  private readonly SemaphoreSlim _gate
+      = new SemaphoreSlim(1, 1);
+  private readonly int _limit;
+  [GuardedBy("_gate")] private int _count;
+
+  [Requires("0 <= limit")]
+  public Tally(int limit) {
+    _limit = limit; _count = 0;
+  }   // the lock is created here, holding the invariant
+
+  public bool TryBump() {
+    _gate.Wait();
+    bool ok = _count < _limit;
+    if (ok) _count = _count + 1;
+    _gate.Release();
+    return ok;
+  }
+}
+\end{lstlisting}
+\column{0.51\textwidth}
+\footnotesize
+\begin{itemize}
+  \item the lock is a \code{SemaphoreSlim(1,1)}
+  \item \code{[GuardedBy]} fields are owned by the lock; \code{readonly} fields are
+        frozen at construction, readable by anyone
+  \item \code{Wait()} hands the method the guarded fields and the invariant;
+        \code{Release()} must hand them back with the invariant restored
+        (in Pulse: \code{acquire; unfold} \dots{} \code{fold; release})
+  \item construction \emph{is} publication: the constructor may not leak \code{this}
+        (an allow-list)
+  \item outside the lock a caller knows only the invariant and the \code{readonly}
+        fields: a shared class has no model
+  \item a method that blocks is \code{divergent}: \textbf{partial correctness and no data
+        races}; deadlock is not ruled out
+\end{itemize}
+\end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------------------
+\begin{frame}[fragile]{\code{Tally} in Pulse: three records, two predicates}
+\begin{lstlisting}[style=pulse]
+noeq type class_C__guarded = { fld_count: int32 }                         (* the [GuardedBy] fields *)
+noeq type class_C__raw     = { fld_gate: L.lock; fld_cell: B.box class_C__guarded; fld_limit: int32 }
+noeq type class_C__frozen  = { frz_cell: B.box class_C__guarded; frz_limit: int32 }  (* raw minus the lock *)
+
+let class_C__locked (f: class_C__frozen) : slprop =                       (* the lock invariant *)
+  exists* g. B.pts_to f.frz_cell g ** pure (0 <= g.fld_count /\ g.fld_count <= f.frz_limit)
+
+let class_C__shared ([@@@mkey] this: class_C) (r: class_C__raw) : slprop = (* every C# reference *)
+  exists* (p: perm). B.pts_to this #p r ** L.lock_alive r.fld_gate #p (class_C__locked (class_C__frozen_of r))
+\end{lstlisting}
+\small
+\begin{itemize}
+  \item \textbf{Three records, because a \code{Box} is all or nothing}: every thread reads
+        \code{fld\_gate} before it holds the lock, while \code{\_count} is written only under it.
+        So the guarded fields get a box of their own, which the lock owns.
+  \item \textbf{Frozen, because the lock is created from its invariant}: \code{new\_lock v}
+        spends \code{v}, so \code{v} cannot mention the record that holds the lock.
+  \item \textbf{The handle is a fraction, so copying a C\# reference is \code{dup}}: duplicable
+        and \code{is\_send}, both proved.
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------------------
+\begin{frame}[fragile]{Threads, and the buffer pool}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\textbf{Threads}
+\begin{lstlisting}[style=cs]
+var t = new Thread(() => M(a, pool));
+t.Start();
+...
+t.Join();
+\end{lstlisting}
+\small
+\begin{itemize}
+  \item \code{new Thread(() => M(a))}, \code{Start()}, \code{Join()} are
+        \code{Thread}'s \code{create}, \code{start}, \code{join}
+  \item \code{M}'s \code{requires} is spent at \code{Start()}; its \code{ensures}
+        comes back at \code{Join()}
+  \item a shared object is copied into the thread (\code{dup}); an array is
+        \emph{moved}: writing it before \code{Join()} \bad{fails}
+\end{itemize}
+\column{0.5\textwidth}
+\textbf{The pool} (\code{test/shared\_pool})
+\begin{lstlisting}[style=cs]
+[GuardedBy("_gate")] readonly byte[]?[] _slots;
+[GuardedBy("_gate")] int _count;
+[Invariant("Forall((int k) =>
+   Implies(0 <= k && k < _count,
+     _slots[k] != null &&
+     _slots[k].Length == _size))")]
+[Ensures("Result.Length == @this.Size")]
+public byte[] Rent() { ... }
+public void Return([Consumes] byte[] b) { ... }
+\end{lstlisting}
+\footnotesize
+\begin{itemize}
+  \item \code{Rent} proves \code{Result.Length == Size} even when it allocates
+        \emph{after} \code{Release()}: \code{0 <= \_size} is about a \code{readonly}
+        field, so the handle states it, not the lock
+  \item a lock owns an array of arrays: rows move out and back in; forgetting to empty
+        a slot before \code{Release()} \bad{fails}
+\end{itemize}
+\end{columns}
+\end{frame}
+
+% ===========================================================================
+\section{Actors, through Pony's eyes}
+
+\begin{frame}{Pony's reference capabilities as slprops}
+\footnotesize
+Worked out first as a Pulse exercise, independent of any front end:
+\vspace{0.2em}
+
+\begin{tabular}{lll}
+\toprule
+\textbf{Pony} & \textbf{Pulse} & \textbf{Why} \\
+\midrule
+\code{iso}, \code{trn}, \code{ref} & the full token: three names for one thing & see below \\
+\code{val} & \code{exists* p.} some share & duplicable, sendable, read-only \\
+\code{box} (parameter) & \code{\#p:perm} polymorphism & accepts a \code{val} or a full token \\
+\code{box} (held) & some share: \code{val}'s body & \\
+\code{tag} & \code{emp} & hold the pointer, no access \\
+\code{ref} stays in its actor & an \emph{abstract} predicate with no \code{is\_send} instance & \\
+\bottomrule
+\end{tabular}
+\vspace{0.5em}
+
+Pony attaches capabilities to \textbf{aliases}; slprops attach to \textbf{resources}. Pony's
+``deny'' guarantees about other aliases have nothing to attach to, so \code{iso}, \code{trn}
+and \code{ref} collapse.
+\vspace{0.5em}
+
+\footnotesize
+\textbf{Subtyping as ghost coercions}: \code{iso $\le$ trn $\le$ ref} is renaming;
+\code{ref $\le$ box} forgets the permission; everything $\le$ \code{tag} is \code{drop\_}.
+\code{val $\le$ ref} and \code{tag $\le$ box} are \bad{rejected} by Pulse, as they should be.
+\code{box $\le$ val} holds in Pulse, though Pony forbids it, only because a Pulse \code{box} is
+weaker: a share excludes writers, and coexisting with a writer is what Pony's \code{box} is for.
+\end{frame}
+
+% ---------------------------------------------------------------------------
+\begin{frame}{The two systems promise different things}
+\footnotesize
+Pony proves the absence of data races; Pulse also proves facts about values, so a reader's
+share is a promise that nobody writes.
+\vspace{0.5em}
+
+\begin{tabular}{p{0.38\textwidth}p{0.55\textwidth}}
+\toprule
+\textbf{Pony's type system} & \textbf{In Pulse} \\
+\midrule
+\code{iso} is unaliased & holding the full token; aliases are harmless \\
+\code{val} is immutable & holding a share: \emph{proved} \\
+\code{ref} doesn't leave its actor & not implied; needs an abstract predicate, ideally \code{on a} \\
+\code{box} may see writes & \bad{not expressible}: readers and writers take turns \\
+\code{consume}, \code{recover}, \code{iso\^} & not needed: moves and allocation are already token moves \\
+viewpoint adaptation & passing \code{\#p} down a recursive predicate \\
+\bottomrule
+\end{tabular}
+\vspace{0.4em}
+
+\footnotesize
+\textbf{Pony gives, we don't}: deadlock freedom. Nothing in Pony blocks; our \code{Post},
+\code{Receive} and locks do, so we prove partial correctness.\\
+\textbf{We give, Pony doesn't}: functional properties. Messages carry invariants, and state
+carries contracts.
+\vspace{0.4em}
+
+\small
+The question for pal-csharp: which of these can a C\# programmer get, from ordinary C\#,
+with pulse-conc underneath?
+\end{frame}
+
+% ---------------------------------------------------------------------------
+\begin{frame}[fragile]{An actor is a thread whose body is a receive loop}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\begin{lstlisting}[style=cs]
+var (outbox, inbox) = Mailbox.Create<T>(cap);
+outbox.Post(message);     // message moves in
+outbox.Complete();        // no more posts
+while (inbox.Receive(out var m)) { ... }
+\end{lstlisting}
+\small
+\begin{itemize}
+  \item no new construct: state is ordinary objects the thread owns (\code{ref}),
+        no lock
+  \item one channel, two endpoints; the reader holds none of the right to complete,
+        so a mailbox can be completed while its actor runs
+  \item \code{Post}, \code{Receive} and \code{Complete} are \code{Chan}'s \code{send},
+        \code{recv\_ok} and \code{close}; the mailbox adds only who may do which
+  \item a \textbf{tag} (Pony's \code{tag}) may post but not complete; after completion its
+        \code{Post} returns \code{false} and hands the message back
+\end{itemize}
+\column{0.5\textwidth}
+\begin{lstlisting}[style=pulse]
+(* Pulse.Lib.CSharp.Mailbox, over Conc.Chan *)
+let writer w #q inv =
+  exists* p. C.chan_live w #p inv ** C.chan_open w #q
+let reader r #p inv = C.chan_live r #p inv
+
+fn create inv cap
+  ensures writer c #1.0R inv
+       ** reader c #(1.0R /. 2.0R) inv
+fn post w x      preserves writer w #q inv
+                 requires inv x
+fn receive r def preserves reader r #p inv
+  ensures if snd res then inv (fst res) else emp
+fn complete w    requires writer w #1.0R inv
+\end{lstlisting}
+\small
+A writer given to a thread is split in half and gathered at \code{Join()};
+\code{Complete()} needs \code{1.0R}, so it verifies \emph{exactly when every poster
+has been joined}.
+\end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------------------
+\begin{frame}{The message type decides what moves}
+\small
+\begin{tabular}{llll}
+\toprule
+\textbf{C\# \code{T}} & \textbf{\code{inv x}} & \textbf{Pony} & \textbf{After \code{Post(x)}} \\
+\midrule
+\code{int}, enum & \code{emp} & a value & nothing to lose \\
+\code{byte[]}, \code{int[]}, \dots & \code{exists* s. A.pts\_to x s} & \code{iso} & \bad{sender cannot use \code{x}} \\
+sealed \code{[Model]} class & \code{exists* m. class\_C\_\_inv x \#1.0R m} & \code{iso} & \bad{sender cannot use \code{x}} \\
+shared class & \code{exists* r. class\_C\_\_shared x r} & ``shared'' & both keep a handle \\
+\code{Ask<TReq,TResp>} & the one right to reply & & see request/reply \\
+\bottomrule
+\end{tabular}
+\vspace{0.8em}
+
+\begin{itemize}
+  \item \textbf{\code{iso} is zero-copy}: posting a buffer is \code{[Consumes]}; a later
+        \code{b[0]} fails for want of \code{A.pts\_to b}. An object held at a share cannot be
+        posted: the \code{fold} fails.
+  \item \textbf{``shared'' is not Pony's \code{val}.} A shared object synchronises internally:
+        each call takes its lock. Only its frozen record is a \code{val}. Deeply immutable
+        messages (init-only records, \code{ImmutableArray<T>}) are future work.
+  \item every \code{is\_send} instance is proved, not assumed
+\end{itemize}
+\end{frame}
+
+% ---------------------------------------------------------------------------
+\begin{frame}[fragile]{Request/reply: exactly once}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\begin{lstlisting}[style=cs]
+// server
+while (inbox.Receive(out var ask)) {
+  int n = ask.Request;
+  if (n < 0) ask.Reply(0);
+  else       ask.Reply(n);
+}
+// client
+var first  = outbox.Ask(-3);
+var second = outbox.Ask(7);
+int a = first.Await();
+int b = second.Await();
+\end{lstlisting}
+\begin{lstlisting}[style=pulse]
+noeq type ask a b = { req: a; rep: C.chan b }  (* cap 1 *)
+let reply_right r = C.chan_live r #(1/2) msg_value
+                 ** C.chan_open r #1.0R
+let answer r      = C.chan_live r #(1/2) msg_value
+\end{lstlisting}
+\column{0.48\textwidth}
+\small
+\begin{itemize}
+  \item \code{Reply} sends and closes, spending the reply right:
+        a second \code{Reply} \bad{fails in Pulse}
+  \item \code{Await} spends the answer: a second \code{Await} \bad{fails in Pulse}
+  \item \textbf{at least once is not Pulse's to check}: resources are affine, so a
+        dropped reply right verifies, and its client waits forever
+  \item so the translator checks it, as a refusal rather than a proof: every path through
+        the loop body replies exactly once, through \code{if}, \code{break}, \code{return},
+        \code{throw}
+\end{itemize}
+\end{columns}
+\end{frame}
+
+% ---------------------------------------------------------------------------
+\begin{frame}{What is proved, what is trusted, what is open}
+\begin{columns}[T]
+\column{0.33\textwidth}
+\textbf{\good{Proved}}
+\small
+\begin{itemize}
+  \item no data races
+  \item no use after \code{Post}
+  \item no post after \code{Complete}
+  \item \code{Complete} only once posters are joined
+  \item lock invariants, message invariants
+  \item at most one reply, one await
+\end{itemize}
+\column{0.33\textwidth}
+\textbf{Trusted}
+\small
+\begin{itemize}
+  \item runtimes implement the \code{.fsti}s:
+        \code{SemaphoreSlim}, \code{Thread}, \code{Pal.Conc}
+  \item C\#'s memory model gives SC for data-race-free programs
+  \item at-least-once reply: a translator check
+  \item the translator's reading of C\#
+\end{itemize}
+\column{0.33\textwidth}
+\textbf{Open}
+\small
+\begin{itemize}
+  \item deadlock freedom
+  \item real \code{val} messages
+  \item tags in fields, messages, results
+  \item user message predicates
+  \item receiving from several mailboxes; rendezvous mailboxes
+  \item a verified runtime; benchmark vs \code{ArrayPool<T>.Shared}
+\end{itemize}
+\end{columns}
+\vspace{0.3em}
+\small
+Each feature has acceptance tests, programs that must fail in Pulse, and a hand-checked Pulse
+``facts'' file written before the emitter.
+\end{frame}
+
+% ---------------------------------------------------------------------------
+\begin{frame}{Summary}
+\begin{itemize}
+  \item \textbf{pulse-conc}: Lock, Thread, Chan as verified, language-neutral Pulse contracts.
+        Each front end's runtime claim is ``my runtime implements this \code{.fsti}''.
+  \item \textbf{pal-go}: the Go counterpart, on the same contracts: mutexes, channels, \code{close},
+        \code{WaitGroup}, fork-join.
+  \item \textbf{pal-csharp} builds on the same contracts: shared classes, threads, a verified
+        buffer pool, and actors with Pony's \code{iso} messages and \code{tag} endpoints, from ordinary C\#.
+  \item Pony's capabilities map onto slprops closely; where they don't (\code{box} seeing writes),
+        and where Pony gives more (deadlock freedom), we say so.
+\end{itemize}
+\vspace{1em}
+\small
+\code{github.com/kapilash/pulse-conc}\quad
+pal-csharp branch \code{kapilash/conc}, \code{doc/translation.md} §34--36
+\end{frame}
+
+% ===========================================================================
+\appendix
+\section{Backup}
+
+\begin{frame}[fragile]{Backup: tags, free to copy, told when it's over}
+\begin{columns}[T]
+\column{0.52\textwidth}
+\begin{lstlisting}[style=cs]
+var tag = outbox.Tag();
+// copied into any number of threads
+
+static int Hand(MailboxTag<byte[]> to) {
+  var b = new byte[8];
+  int kept = 0;
+  if (!to.Post(b)) {
+    // completed: b came back, and is ours
+    if (b.Length > 0) b[0] = 1;
+    kept = b.Length;
+  }
+  return kept;   // else posted: b is the actor's
+}
+\end{lstlisting}
+\begin{lstlisting}[style=pulse]
+let tag g inv =
+  exists* p. C.chan_live g #p inv ** pure (C.capacity g > 0)
+\end{lstlisting}
+\column{0.46\textwidth}
+\small
+\begin{itemize}
+  \item Pony's \code{tag} on an actor: may send, may not read. Here it is a share of
+        \code{chan\_live}, because sending needs the queue.
+  \item holds none of \code{chan\_open}: the creator completes \emph{without waiting}
+        for tag holders
+  \item \code{Post} is \code{send\_ok}: returns \code{false} once completed, with
+        \code{inv x} handed back
+  \item an \code{iso} message through a tag only in \code{if (tag.Post(m))}: the failing
+        arm owns \code{m} again; dropping it silently is refused
+  \item completing through a tag: \bad{\code{Cannot prove: MB.writer var\_tag \_}}
+\end{itemize}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Backup: an actor and a shared pool, composed}
+\begin{columns}[T]
+\column{0.58\textwidth}
+\begin{lstlisting}[style=cs]
+static void Work(MailboxReader<byte[]> inbox, BufferPool pool) {
+  while (inbox.Receive(out var b)) {
+    if (b.Length > 0) b[0] = 1;  pool.Return(b);  // owns b
+  }
+}
+static void Feed(MailboxWriter<byte[]> outbox, BufferPool pool) {
+  var b = pool.Rent();
+  outbox.Post(b);                 // b moves: no copy
+  <@\bad{// b[0] = 2;   rejected: no A.pts\_to b}@>
+}
+static void Run() {
+  var pool = new BufferPool(4, 16);  // shared by 3 threads, so locked
+  var (outbox, inbox) = Mailbox.Create<byte[]>(2);
+  var worker = new Thread(() => Work(inbox, pool));
+  var feeder = new Thread(() => Feed(outbox, pool));
+  worker.Start(); feeder.Start();
+  Feed(outbox, pool); feeder.Join();
+  outbox.Complete();  <@\good{// only after every poster is joined}@>
+  worker.Join();
+}
+\end{lstlisting}
+\column{0.40\textwidth}
+\small
+\begin{itemize}
+  \item \code{byte[]} messages are \textbf{\texttt{iso}}: posting hands the buffer over
+  \item \textbf{the actor needs no lock}: what it receives and what it owns are its alone
+  \item the one lock is the \emph{pool}'s, because three threads share it: two features,
+        composed
+  \item \code{Complete()} too early, a write after \code{Post}, or a pool field touched
+        outside the lock: each fails in Pulse at that line
+\end{itemize}
+\vspace{0.5em}
+\footnotesize\code{test/mailbox\_actors/MailboxPipeline.cs}
+\end{columns}
+\end{frame}
+
+\begin{frame}[fragile]{Backup: the receive loop, emitted}
+\begin{lstlisting}[style=pulse]
+(* while (inbox.Receive(out var m)) S *)
+let mut var_go = true;
+while (!var_go) invariant ... {
+  let res = MB.receive #_ #inv_T var_inbox default_T;
+  if (snd res) {                                    (* Pulse reduces the conditional *)
+    let var_m = fst res;
+    rewrite (inv_T (fst res)) as (inv_T var_m);     (* found by name, so rename first *)
+    unfold (inv_T var_m);
+    S
+  }
+  else { var_go := false }
+}
+
+(* outbox.Post(x); *)      fold (inv_T x); MB.post var_outbox x;
+(* outbox.Complete(); *)   MB.complete var_outbox;
+\end{lstlisting}
+\end{frame}
+
+\begin{frame}[fragile]{Backup: a writer lent to a thread}
+\begin{lstlisting}[style=pulse]
+MB.share_writer var_w;
+let var_t = func_M__thread ... var_w ... #(f /. 2.0R);   (* the half, by name *)
+func_M__start ... var_t;
+...
+func_M__join ... var_w ... var_t;
+MB.gather_writer var_w;
+MB.complete var_w;                                        (* needs writer #1.0R *)
+\end{lstlisting}
+\small
+The fraction is determined by the constructs, not chosen: a creator's writer starts at
+\code{1.0R}, each split halves it, each join restores it, and both are block-structured.
+\end{frame}
+
+\end{document}
