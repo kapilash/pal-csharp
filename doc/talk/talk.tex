@@ -501,49 +501,6 @@ let class_C__shared ([@@@mkey] this: class_C) (r: class_C__raw) : slprop = (* ev
 \end{itemize}
 \end{frame}
 
-% ---------------------------------------------------------------------------
-\begin{frame}[fragile]{Threads, and the buffer pool}
-\begin{columns}[T]
-\column{0.5\textwidth}
-\textbf{Threads}
-\begin{lstlisting}[style=cs]
-var t = new Thread(() => M(a, pool));
-t.Start();
-...
-t.Join();
-\end{lstlisting}
-\small
-\begin{itemize}
-  \item \code{new Thread(() => M(a))}, \code{Start()}, \code{Join()} are
-        \code{Thread}'s \code{create}, \code{start}, \code{join}
-  \item \code{M}'s \code{requires} is spent at \code{Start()}; its \code{ensures}
-        comes back at \code{Join()}
-  \item a shared object is copied into the thread (\code{dup}); an array is
-        \emph{moved}: writing it before \code{Join()} \bad{fails}
-\end{itemize}
-\column{0.5\textwidth}
-\textbf{The pool} (\code{test/shared\_pool})
-\begin{lstlisting}[style=cs]
-[GuardedBy("_gate")] readonly byte[]?[] _slots;
-[GuardedBy("_gate")] int _count;
-[Invariant("Forall((int k) =>
-   Implies(0 <= k && k < _count,
-     _slots[k] != null &&
-     _slots[k].Length == _size))")]
-[Ensures("Result.Length == @this.Size")]
-public byte[] Rent() { ... }
-public void Return([Consumes] byte[] b) { ... }
-\end{lstlisting}
-\footnotesize
-\begin{itemize}
-  \item \code{Rent} proves \code{Result.Length == Size} even when it allocates
-        \emph{after} \code{Release()}: \code{0 <= \_size} is about a \code{readonly}
-        field, so the handle states it, not the lock
-  \item a lock owns an array of arrays: rows move out and back in; forgetting to empty
-        a slot before \code{Release()} \bad{fails}
-\end{itemize}
-\end{columns}
-\end{frame}
 
 % ===========================================================================
 \section{Actors, through Pony's eyes}
@@ -572,12 +529,12 @@ Pony attaches capabilities to \textbf{aliases}; slprops attach to \textbf{resour
 and \code{ref} collapse.
 \vspace{0.5em}
 
-\footnotesize
-\textbf{Subtyping as ghost coercions}: \code{iso $\le$ trn $\le$ ref} is renaming;
-\code{ref $\le$ box} forgets the permission; everything $\le$ \code{tag} is \code{drop\_}.
-\code{val $\le$ ref} and \code{tag $\le$ box} are \bad{rejected} by Pulse, as they should be.
-\code{box $\le$ val} holds in Pulse, though Pony forbids it, only because a Pulse \code{box} is
-weaker: a share excludes writers, and coexisting with a writer is what Pony's \code{box} is for.
+%\footnotesize
+%\textbf{Subtyping as ghost coercions}: \code{iso $\le$ trn $\le$ ref} is renaming;
+%\code{ref $\le$ box} forgets the permission; everything $\le$ \code{tag} is \code{drop\_}.
+%\code{val $\le$ ref} and \code{tag $\le$ box} are \bad{rejected} by Pulse, as they should be.
+%\code{box $\le$ val} holds in Pulse, though Pony forbids it, only because a Pulse \code{box} is
+%weaker: a share excludes writers, and coexisting with a writer is what Pony's \code{box} is for.
 \end{frame}
 
 % ---------------------------------------------------------------------------
@@ -631,8 +588,8 @@ while (inbox.Receive(out var m)) { ... }
         so a mailbox can be completed while its actor runs
   \item \code{Post}, \code{Receive} and \code{Complete} are \code{Chan}'s \code{send},
         \code{recv\_ok} and \code{close}; the mailbox adds only who may do which
-  \item a \textbf{tag} (Pony's \code{tag}) may post but not complete; after completion its
-        \code{Post} returns \code{false} and hands the message back
+%  \item a \textbf{tag} (Pony's \code{tag}) may post but not complete; after completion its
+%        \code{Post} returns \code{false} and hands the message back
 \end{itemize}
 \column{0.5\textwidth}
 \begin{lstlisting}[style=pulse]
@@ -785,6 +742,50 @@ pal-csharp branch \code{kapilash/conc}, \code{doc/translation.md} §34--36
 % ===========================================================================
 \appendix
 \section{Backup}
+% ---------------------------------------------------------------------------
+\begin{frame}[fragile]{Backup: Threads, and the buffer pool}
+\begin{columns}[T]
+\column{0.5\textwidth}
+\textbf{Threads}
+\begin{lstlisting}[style=cs]
+var t = new Thread(() => M(a, pool));
+t.Start();
+...
+t.Join();
+\end{lstlisting}
+\small
+\begin{itemize}
+  \item \code{new Thread(() => M(a))}, \code{Start()}, \code{Join()} are
+        \code{Thread}'s \code{create}, \code{start}, \code{join}
+  \item \code{M}'s \code{requires} is spent at \code{Start()}; its \code{ensures}
+        comes back at \code{Join()}
+  \item a shared object is copied into the thread (\code{dup}); an array is
+        \emph{moved}: writing it before \code{Join()} \bad{fails}
+\end{itemize}
+\column{0.5\textwidth}
+\textbf{The pool} (\code{test/shared\_pool})
+\begin{lstlisting}[style=cs]
+[GuardedBy("_gate")] readonly byte[]?[] _slots;
+[GuardedBy("_gate")] int _count;
+[Invariant("Forall((int k) =>
+   Implies(0 <= k && k < _count,
+     _slots[k] != null &&
+     _slots[k].Length == _size))")]
+[Ensures("Result.Length == @this.Size")]
+public byte[] Rent() { ... }
+public void Return([Consumes] byte[] b) { ... }
+\end{lstlisting}
+\footnotesize
+\begin{itemize}
+  \item \code{Rent} proves \code{Result.Length == Size} even when it allocates
+        \emph{after} \code{Release()}: \code{0 <= \_size} is about a \code{readonly}
+        field, so the handle states it, not the lock
+  \item a lock owns an array of arrays: rows move out and back in; forgetting to empty
+        a slot before \code{Release()} \bad{fails}
+\end{itemize}
+\end{columns}
+\end{frame}
+
 
 \begin{frame}[fragile]{Backup: tags, free to copy, told when it's over}
 \begin{columns}[T]
