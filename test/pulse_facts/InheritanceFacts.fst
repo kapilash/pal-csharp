@@ -186,13 +186,18 @@ let absurd_is_inhabited_in_stt_div
 [@@expect_failure]
 let absurd_is_inhabited_in_stt : stt unit emp (fun _ -> pure False) = diverge
 
-/// F30c: `val stt (a:Type u#a) (pre:slprop) (post:a -> slprop) : Type0` -- a Pulse
-///       computation type is `Type0` whatever universe its *result* lives in. So the
-///       method fields of the vtable are not what raises its universe; the invariant
-///       field, of type `impl -> perm -> shape__model -> slprop`, is. Any attempt to
-///       shrink the vtable has to attack `inv`, not `area`.
+/// F30c: `val stt (a:Type u#a) (pre:slprop) (post:a -> slprop) : Type u#(max 4 a)` -- a
+///       Pulse computation type lives at least in `slprop`'s universe, `u#4`. (It was
+///       `Type0` until F* made `stt` semantically total, FStarLang/FStar f4b26ef064.) So
+///       the method fields of the vtable sit in the same universe as the invariant field,
+///       of type `impl -> perm -> shape__model -> slprop`: shrinking the vtable would have
+///       to attack both, not `inv` alone.
 
+[@@expect_failure]
 let stt_is_type0_at_any_result_universe : Type0 =
+  stt shape__obj emp (fun _ -> emp)
+
+let stt_is_in_slprop_universe : Type u#4 =
   stt shape__obj emp (fun _ -> emp)
 
 

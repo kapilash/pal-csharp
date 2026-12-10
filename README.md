@@ -98,7 +98,7 @@ Pulse out — and the whole M1 acceptance suite passes.
 ## Quick start
 
 ```bash
-make tools        # install the pinned F*/Pulse toolchain into tools/fstar
+make tools        # install the pinned F*/Pulse toolchain into tools/fstar (skipped if FSTAR_HOME is set)
 make              # build the translator
 make test         # the regression gate: every test and every example, then the lints
 ```
@@ -131,6 +131,13 @@ FStarLang/FStar#4798 (native Pulse exceptions, §19 of the translation document)
 master. A source build needs an OCaml switch with F\*'s dependencies; `make tools` then
 clones, builds and installs it into `tools/fstar` in the binary-release layout, with the
 pinned Z3 (5.3.0).
+
+To use another F\* instead, set `FSTAR_HOME` to a built F\* source checkout (or an
+unpacked binary release): every build and test step then runs `$FSTAR_HOME/bin/fstar.exe`
+(resolved by [`tools/fstar-exe.sh`](tools/fstar-exe.sh)), and `make tools` installs nothing.
+The pin's exceptions work has since been merged into F\* master, so a master build works.
+After switching F\*, `make clean` first: `.checked` files from one F\* are not valid for
+another.
 
 ### Reading the generated Pulse interactively
 

@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Run the pinned F* from tools/fstar with the pal-csharp Pulse support
-# library on the include path.
+# Run F* with the pal-csharp Pulse support library on the include path.
+#
+# The F* used is $FSTAR_HOME/bin/fstar.exe when FSTAR_HOME is set (an F* source
+# checkout built with `make`, or a binary release), and otherwise the pinned
+# toolchain that `make tools` installs into tools/fstar.
 #
 # Mirrors pal/opt/run-fstar.sh.
 
@@ -8,11 +11,6 @@ set -euo pipefail
 
 TOOLS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(dirname "$TOOLS_DIR")"
-FSTAR="$TOOLS_DIR/fstar/bin/fstar.exe"
-
-if [[ ! -x "$FSTAR" ]]; then
-  echo "error: $FSTAR not found; run 'make tools' (or tools/install-fstar.sh)" >&2
-  exit 1
-fi
+FSTAR="$("$TOOLS_DIR/fstar-exe.sh")"
 
 exec "$FSTAR" ${OTHERFLAGS:-} --include "$REPO_DIR/pulse" "$@"

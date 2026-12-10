@@ -4,8 +4,15 @@ FSTAR_EXE ?= tools/run-fstar.sh
 
 all: build lib
 
-# Install the pinned F*/Pulse toolchain into tools/fstar.
+# With FSTAR_HOME set, the F* in $(FSTAR_HOME)/bin is used (see tools/fstar-exe.sh) and
+# nothing is installed. Otherwise, install the pinned F*/Pulse toolchain into tools/fstar.
+ifdef FSTAR_HOME
+tools:
+	@echo "Using F* from FSTAR_HOME: $$(tools/fstar-exe.sh)"
+	@$$(tools/fstar-exe.sh) --version | head -1
+else
 tools: tools/fstar/bin/fstar.exe
+endif
 
 tools/fstar/bin/fstar.exe: tools/fstar-version.txt $(wildcard tools/fstar-source.txt) tools/install-fstar.sh
 	./tools/install-fstar.sh

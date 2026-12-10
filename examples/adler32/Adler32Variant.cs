@@ -117,6 +117,9 @@ public static class Adler32Variant
                 CongAdd(low, Lo(Pal.Contents(data), Pal.Old(at), at - Pal.Old(at)),
                        Pal.Contents(data)[at], Pal.Contents(data)[at]);
                 low += (uint)(data[at++] & 0xff);
+                // The index step, stated while it is still the only new fact: further down,
+                // among the modular and bound facts, the solver no longer finds it.
+                Pal.Assert(at + (k - 1) + left == Pal.Old(at) + Pal.Old(left));
                 CongAdd(high, Hi(Pal.Contents(data), Pal.Old(at), at - Pal.Old(at) - 1),
                        low, Lo(Pal.Contents(data), Pal.Old(at), at - Pal.Old(at)));
                 HighStep(k, low, high);
@@ -128,7 +131,6 @@ public static class Adler32Variant
                 // `if` statement and so is a `match` term the solver must case-split.
                 Pal.Assert(low % MOD == Lo(Pal.Contents(data), Pal.Old(at), at - Pal.Old(at)) % MOD);
                 Pal.Assert(high % MOD == Hi(Pal.Contents(data), Pal.Old(at), at - Pal.Old(at)) % MOD);
-                Pal.Assert(at + (k - 1) + left == Pal.Old(at) + Pal.Old(left));
                 Pal.Assert(low <= MOD - 1 + 255 * (CHUNK - (k - 1)));
                 Pal.Assert(high <= MOD - 1 + (CHUNK - (k - 1)) * LOMAX);
             }

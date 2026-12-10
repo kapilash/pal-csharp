@@ -162,6 +162,7 @@ let r_at_cur (#r #t: Type0) (view: B.box r -> r -> (t & bool)) (left right: r ->
     if is2 s then () else fix_not2 c k n cur par gp mt pom found k0
 
 /// `current.ColorRed()` at the root.
+#push-options "--z3rlimit 20"
 let r_fix_root (#r #t: Type0) (view: B.box r -> r -> (t & bool)) (left right: r -> B.box r)
     (c: O.comparer t) (k0: Seq.seq t) (k: t) (h h1: heap r) (root cur par gp mt pom: B.box r)
     (found: bool) (m0: int)
@@ -179,6 +180,7 @@ let r_fix_root (#r #t: Type0) (view: B.box r -> r -> (t & bool)) (left right: r 
     top_ltree left right h root;
     assert (cur == root);
     fix_root c k0 k s cur par gp mt pom found
+#pop-options
 
 /// `parent.GetSibling(current)` can be called.
 let r_sib_pre (#r #t: Type0) (view: B.box r -> r -> (t & bool)) (left right: r -> B.box r)

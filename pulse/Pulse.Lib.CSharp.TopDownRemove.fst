@@ -602,6 +602,9 @@ let nboxes_rotn (#r #a: Type0) (rot: ST.tree_rotation) (t: nt r a) (y: B.box r)
     | ST.RotLeft, T.Branch l v (T.Branch rl rv rr) -> ()
     | ST.RotLeftRight, T.Branch (T.Branch a_ av (T.Branch b_ bv c_)) v d_ -> ()
     | ST.RotRightLeft, T.Branch a_ av (T.Branch (T.Branch b_ bv c_) cv d_) -> ()
+    // The double rotations whose inner rotation leaves its subtree alone.
+    | ST.RotLeftRight, T.Branch (T.Branch a_ av c_) v d_ -> ()
+    | ST.RotRightLeft, T.Branch a_ av (T.Branch b_ cv d_) -> ()
     | _ -> ()
 
 /// `parent.GetRotation(current, sibling)`, from the side `current` is on.

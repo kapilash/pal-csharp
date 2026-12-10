@@ -172,6 +172,21 @@ let rec inter_elems (#a: Type0) (c: O.comparer a) (s t: Seq.seq a)
       end
     end
 
+/// The head of a strictly sorted sequence is below everything in its tail.
+let head_below (#a: Type0) (c: O.comparer a) (t: Seq.seq a)
+  : Lemma (requires S.strictly_sorted c t /\ Seq.length t > 0)
+          (ensures forall (m: nat). m < Seq.length (Seq.tail t) ==>
+                     O.compare c (Seq.head t) (Seq.index (Seq.tail t) m) < 0)
+  = assert (forall (m: nat). m < Seq.length (Seq.tail t) ==> Seq.index (Seq.tail t) m == Seq.index t (m + 1))
+
+/// What is below everything in `u` is below everything drawn from `u`.
+let below_all (#a: Type0) (c: O.comparer a) (h: a) (r u: Seq.seq a)
+  : Lemma (requires (forall (m: nat). m < Seq.length u ==> O.compare c h (Seq.index u m) < 0) /\
+                    (forall (k: nat). k < Seq.length r ==>
+                       (exists (m: nat). m < Seq.length u /\ Seq.index r k == Seq.index u m)))
+          (ensures forall (k: nat). k < Seq.length r ==> O.compare c h (Seq.index r k) < 0)
+  = ()
+
 /// The intersection with a strictly sorted `t` is strictly sorted.
 let rec inter_sorted (#a: Type0) (c: O.comparer a) (s t: Seq.seq a)
   : Lemma (requires S.strictly_sorted c t)
@@ -187,10 +202,8 @@ let rec inter_sorted (#a: Type0) (c: O.comparer a) (s t: Seq.seq a)
         let r = inter c s u in
         inter_elems c s u;
         let h = Seq.head t in
-        let l (k: nat{k < Seq.length r}) : Lemma (O.compare c h (Seq.index r k) < 0) =
-          assert (exists (m: nat). m < Seq.length u /\ Seq.index r k == Seq.index u m)
-        in
-        FStar.Classical.forall_intro l;
+        head_below c t;
+        below_all c h r u;
         let w = Seq.cons h r in
         assert (forall (k: nat). 0 < k /\ k < Seq.length w ==> Seq.index w k == Seq.index r (k - 1));
         assert (Seq.index w 0 == h)

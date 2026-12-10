@@ -71,9 +71,9 @@ let shape__model = int
 /// The vtable. `impl` is the subclass's representation type, `inv` is its object
 /// invariant read at the *base* model, and there is one field per virtual method.
 ///
-/// F30c: `stt _ pre post : Type0` whatever universe its result lives in, so the two
-/// method fields are harmless. It is `inv`, whose result is `slprop : Type u#4`, that
-/// puts this record far above `Type0`.
+/// F30c: `stt _ pre post : Type u#(max 4 a)`, the universe of `slprop`, so the two
+/// method fields and `inv` (whose result is `slprop : Type u#4`) each put this record
+/// far above `Type0`.
 noeq type t_shape = {
   impl : Type0;
 

@@ -55,7 +55,7 @@ done
 cp Pulse_Lib_CSharp_Assumptions.ml driver.ml "$work/"
 (
   cd "$work"
-  "$root/tools/fstar/bin/fstar.exe" --ocamlopt -I . \
+  "$("$root/tools/fstar-exe.sh")" --ocamlopt -I . \
     Pulse_Lib_CSharp_Assumptions.ml Xor.ml And.ml Or.ml EagerAnd.ml ShortAnd.ml \
     Narrow.ml Widen.ml Named.ml DebugErasure.ml ArrayOps.ml MakeAndSum.ml GrowTile.ml \
     GrowAndMeasureSide.ml driver.ml -o translated.exe
