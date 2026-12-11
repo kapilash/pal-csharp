@@ -164,6 +164,7 @@ fail=0
 count=0
 pids=()
 logs=()
+next_wait=0
 
 for case_file in "${selected[@]}"; do
     count=$((count + 1))
@@ -175,7 +176,10 @@ for case_file in "${selected[@]}"; do
     # A fixed cap rather than one process per case: each case runs F*, which is not a
     # cheap process, and a suite that oversubscribes the machine takes longer than one
     # that does not.
-    while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n; done
+    while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do
+        if ! wait "${pids[$next_wait]}"; then fail=1; fi
+        next_wait=$((next_wait + 1))
+    done
 done
 
 for i in "${!pids[@]}"; do

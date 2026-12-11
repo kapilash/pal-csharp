@@ -351,6 +351,7 @@ namespace System.Collections.Generic
         [Ensures("@this.SpecVersion == LinkedList<T>.Bumped(Pal.Old(@this.SpecVersion))")]
         public void Clear()
         {
+            Pal.Assert(SpecWrap.Int32((SpecInt)version + 1) == Bumped(version));
             var h0 = Pal.Proof?.Snapshot(Pal.Heap<LinkedListNode<T>>()) ?? default;
             SpecRing.ClearStart<LinkedListNode<T>>(h0.Value, head, count);
             LinkedListNode<T>? current = head;

@@ -16,6 +16,17 @@ module L = FStar.List.Tot
 module RT = Pulse.Lib.CSharp.RegionTree
 open Pulse.Lib.CSharp.Region
 
+/// Keep midpoint arithmetic independent of the surrounding region-tree proof.
+let int32_size_bounds (x: int)
+  : Lemma (FStar.Int.size x 32 <==> -2147483648 <= x /\ x <= 2147483647)
+          [SMTPat (FStar.Int.size x 32)]
+  = FStar.Int.pow2_values 31
+
+let int32_div2_size (x: FStar.Int.int_t 32)
+  : Lemma (FStar.Int.size (FStar.Int.op_Slash_Minus x 2) 32)
+          [SMTPat (FStar.Int.size (FStar.Int.op_Slash_Minus x 2) 32)]
+  = FStar.Int.pow2_values 31
+
 /// A node with no children.
 let leaf_of (#a: Type0) (v: a) (red: bool) : T.tree (a & bool) = T.Branch T.Leaf (v, red) T.Leaf
 

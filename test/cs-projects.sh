@@ -18,6 +18,7 @@
 # `--check` runs in the test suite, so a directory added to the tree cannot be left
 # without one.
 set -uo pipefail
+export LC_ALL=C
 
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)

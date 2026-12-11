@@ -12,6 +12,10 @@ include FStar.Int.Cast
 module I32 = FStar.Int32
 module SZ = FStar.SizeT
 
+/// Discharge signed-cast modulus side conditions without unfolding powers in heap proofs.
+val pow2_even (n: pos)
+  : Lemma (pow2 n % 2 == 0) [SMTPat (pow2 n % 2)]
+
 val int32_to_sizet (x: I32.t) : Pure SZ.t
   (requires I32.v x >= 0)
   (ensures fun y -> SZ.v y == I32.v x)

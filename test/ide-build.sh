@@ -36,7 +36,10 @@ fi
 # The one project whose whole purpose is to not compile.
 EXCLUDE='test/diagnostics/cases'
 
-mapfile -t projects < <(
+projects=()
+while IFS= read -r proj; do
+    projects+=("$proj")
+done < <(
     grep -o '"[^"]*\.csproj"' "$SLN" | tr -d '"' | grep -v "$EXCLUDE" | sort -u
 )
 

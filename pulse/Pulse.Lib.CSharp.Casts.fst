@@ -6,6 +6,11 @@ module C = FStar.Int.Cast
 module I32 = FStar.Int32
 module SZ = FStar.SizeT
 
+let pow2_even (n: pos)
+  : Lemma (pow2 n % 2 == 0) [SMTPat (pow2 n % 2)]
+  = FStar.Math.Lemmas.pow2_multiplication_modulo_lemma_1 1 1 n;
+    assert_norm (pow2 1 == 2)
+
 let int32_to_sizet (x: I32.t) =
   SZ.uint32_to_sizet (C.int32_to_uint32 x)
 
