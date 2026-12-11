@@ -636,6 +636,8 @@ let unlinked (#a: Type0) (nx pv: a -> B.box a) (h0 h1: heap a) (s0: Seq.seq (B.b
       if j + 1 < i then begin
         assert (~ (Seq.index s0 j == p) /\ ~ (Seq.index s0 j == Seq.index s0 i));
         assert (~ (Seq.index s0 (j + 1) == q) /\ ~ (Seq.index s0 (j + 1) == Seq.index s0 i));
+        assert (link_at nx h1 (Seq.index s0 j) == link_at nx h0 (Seq.index s0 j));
+        assert (link_at pv h1 (Seq.index s0 (j + 1)) == link_at pv h0 (Seq.index s0 (j + 1)));
         assert (link_at nx h0 (Seq.index s0 j) == Seq.index s0 (j + 1));
         assert (link_at pv h0 (Seq.index s0 (j + 1)) == Seq.index s0 j)
       end
@@ -646,6 +648,8 @@ let unlinked (#a: Type0) (nx pv: a -> B.box a) (h0 h1: heap a) (s0: Seq.seq (B.b
         assert (Seq.index s1 (j + 1) == Seq.index s0 (j + 2));
         assert (~ (Seq.index s0 (j + 1) == p) /\ ~ (Seq.index s0 (j + 1) == Seq.index s0 i));
         assert (~ (Seq.index s0 (j + 2) == q) /\ ~ (Seq.index s0 (j + 2) == Seq.index s0 i));
+        assert (link_at nx h1 (Seq.index s0 (j + 1)) == link_at nx h0 (Seq.index s0 (j + 1)));
+        assert (link_at pv h1 (Seq.index s0 (j + 2)) == link_at pv h0 (Seq.index s0 (j + 2)));
         assert (link_at nx h0 (Seq.index s0 (j + 1)) == Seq.index s0 (j + 2));
         assert (link_at pv h0 (Seq.index s0 (j + 2)) == Seq.index s0 (j + 1))
       end

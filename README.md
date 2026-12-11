@@ -103,6 +103,39 @@ make              # build the translator
 make test         # the regression gate: every test and every example, then the lints
 ```
 
+### Windows (without Make)
+
+Install the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
+(or a newer SDK that supports .NET 10) and use [PowerShell 7 or later](https://aka.ms/powershell) on
+x64 Windows with the built-in `tar.exe` (Windows 10 1803 or later):
+
+```powershell
+.\build.ps1
+.\build.ps1 -Configuration Release
+.\build.ps1 -SkipPulse                 # build only the .NET solution
+```
+
+The script builds `Pal.slnx`, downloads the x64 Windows F\* nightly **2026-12-10**
+into `tools\fstar` if needed, and verifies every support-library `.fst`/`.fsti`
+in `pulse`. It uses F\*'s dependency graph to check interfaces and dependencies
+first, with the same verification flags and `pulse\_cache` as the Make build.
+No Make, Bash, OCaml installation, or separately installed Z3 is required.
+
+Windows uses its own `-FStarVersion` selection, defaulting to **2026-12-10** like
+the current Unix pin. `build.ps1` does not read or modify `tools/fstar-version.txt`
+or the optional `tools/fstar-source.txt` Unix source-build override.
+To select a newer Windows nightly or an existing installation:
+
+```powershell
+.\build.ps1 -FStarVersion 2026-12-10 -FStarHome C:\tools\fstar
+```
+
+The installed version must match `-FStarVersion`, which must be 2026-12-10 or
+newer. An existing mismatched or incomplete installation is reported rather than
+overwritten; choose another `-FStarHome` or remove that installation explicitly.
+This script is the Windows equivalent of `make`, not `make test`: the full
+regression harness, examples, samples, and lints still use Bash/Make.
+
 `make test` is the gate. It covers two trees. `test/` holds programs written to exercise a
 numbered rule of [`doc/translation.md`](doc/translation.md). `examples/` holds code that was
 written for some other purpose and then verified — real code, ported with its adaptations
